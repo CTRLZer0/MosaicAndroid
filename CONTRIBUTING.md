@@ -8,8 +8,9 @@ Please read:
 
 - [`README.md`](README.md) for the project boundary;
 - [`docs/ANDROID_RUNTIME_EXPERIMENT.md`](docs/ANDROID_RUNTIME_EXPERIMENT.md) for current architecture and milestones;
-- [`docs/android/AOSP_REUSE_POLICY.md`](docs/android/AOSP_REUSE_POLICY.md) for third-party reuse rules; and
-- [`docs/android/AOSP_REFERENCE_MAP.md`](docs/android/AOSP_REFERENCE_MAP.md) when working from AOSP behavior or documentation.
+- [`docs/android/AOSP_REUSE_POLICY.md`](docs/android/AOSP_REUSE_POLICY.md) for third-party reuse rules;
+- [`docs/android/AOSP_REFERENCE_MAP.md`](docs/android/AOSP_REFERENCE_MAP.md) when working from AOSP behavior or documentation; and
+- [`docs/DUAL_LICENSING.md`](docs/DUAL_LICENSING.md) for the repository licensing model.
 
 ## Engineering expectations
 
@@ -31,6 +32,14 @@ For AOSP-derived material, preserve the original copyright/license headers and u
 
 Do not submit proprietary Android implementation source, leaked platform code, or material that you do not have permission to redistribute.
 
+## Contributor License Agreement
+
+MosaicAndroid uses the Mosaic dual-licensing model. External contributions therefore require acceptance of [`docs/legal/CONTRIBUTOR_LICENSE_AGREEMENT.md`](docs/legal/CONTRIBUTOR_LICENSE_AGREEMENT.md) before merge so the contributor keeps copyright while granting the project sufficient rights to distribute accepted contributions under Community, Commercial and Private Preview terms.
+
+A pull request alone is not CLA acceptance unless the repository later enables an explicitly reviewed electronic acceptance workflow. Until then, maintainers must obtain a durable written acceptance before merging an external contribution.
+
+The CLA does not relicense AOSP or other third-party material the contributor does not own.
+
 ## Pull requests
 
 A good pull request should explain:
@@ -45,4 +54,6 @@ Prefer small, reviewable changes with a clear architectural purpose. Avoid drive
 
 ## Licensing
 
-Mosaic-owned source in MosaicAndroid is licensed under `AGPL-3.0-only`. Third-party material retains its original license and attribution requirements. By contributing, you must have the right to submit the material under the applicable repository terms.
+Community releases of MosaicAndroid-owned source use `AGPL-3.0-only`. Authorized licensors may separately offer MosaicAndroid-owned material under the repository's Commercial or Private Preview terms. Third-party material retains its original license and attribution requirements.
+
+By contributing, you must have the right to submit the material and, for external contributions, satisfy the CLA process described above.
