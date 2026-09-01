@@ -10,7 +10,7 @@
 ![Packages: APK / DEX](https://img.shields.io/badge/Packages-APK%20%2F%20DEX-8a63d2?style=flat-square)
 ![Native: ARM64 ELF](https://img.shields.io/badge/Native-ARM64%20ELF-0ea5e9?style=flat-square)
 ![Status: experimental](https://img.shields.io/badge/Status-experimental-f59e0b?style=flat-square)
-![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-3da639?style=flat-square)
+![Licensing: AGPL / Commercial](https://img.shields.io/badge/Licensing-AGPL%20%2F%20Commercial-3da639?style=flat-square)
 
 [Overview](#overview) · [Architecture](#architecture) · [Project status](#project-status) · [Integration](#integration) · [Documentation](#documentation)
 
@@ -119,6 +119,8 @@ The module publishes the CMake target `mosaic::android`. Its top-level CMake con
 - **[Android runtime experiment](docs/ANDROID_RUNTIME_EXPERIMENT.md)** — architecture, milestones and non-goals.
 - **[AOSP reference map](docs/android/AOSP_REFERENCE_MAP.md)** — upstream references used during implementation.
 - **[AOSP reuse policy](docs/android/AOSP_REUSE_POLICY.md)** — provenance and reuse rules.
+- **[Dual licensing](docs/DUAL_LICENSING.md)** — Community, Commercial and Private Preview channels.
+- **[Contributor License Agreement](docs/legal/CONTRIBUTOR_LICENSE_AGREEMENT.md)** — contributor rights required to preserve dual licensing.
 - **[Contributing](CONTRIBUTING.md)** — engineering and provenance expectations.
 - **[Security policy](SECURITY.md)** — private vulnerability reporting guidance.
 
@@ -139,6 +141,12 @@ The long-term value of this repository is not only APK support: Android-compatib
 
 ## Licensing
 
-Mosaic-owned source in this repository is licensed under **GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)**. Third-party and AOSP-derived material retains its original copyright, license and provenance requirements.
+MosaicAndroid follows the same three-channel licensing model as Mosaic for material whose copyright holders have granted the necessary rights:
 
-See [`LICENSE`](LICENSE) and the material under [`docs/android/`](docs/android/).
+- **Community:** MosaicAndroid-owned source is available under **GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)**.
+- **Commercial / Professional:** authorized licensors may grant separate commercial or enterprise rights under [`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md) and an applicable Order Form.
+- **Private Preview:** non-public prerelease/testing builds may be supplied under [`LICENSE-PRIVATE-PREVIEW.md`](LICENSE-PRIVATE-PREVIEW.md).
+
+AOSP-derived and other third-party material is **not** relicensed by the commercial license and remains under its original copyright, license and provenance requirements.
+
+See [`docs/DUAL_LICENSING.md`](docs/DUAL_LICENSING.md) for the complete policy.
