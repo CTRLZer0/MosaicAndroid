@@ -39,6 +39,21 @@ struct DexMethodReference {
     std::string prototypeDescriptor;
 };
 
+struct DexFieldReference {
+    uint32_t fieldIndex = 0;
+    std::string classDescriptor;
+    std::string name;
+    std::string typeDescriptor;
+};
+
+enum class DexStaticValueKind : uint8_t { DefaultZero, Int32, Wide64, StringIndex, NullReference };
+
+struct DexStaticFieldValue {
+    DexStaticValueKind kind = DexStaticValueKind::DefaultZero;
+    uint64_t bits = 0;
+    bool explicitValue = false;
+};
+
 struct DexMethodDefinition {
     uint32_t methodIndex = 0;
     uint32_t accessFlags = 0;
@@ -70,6 +85,14 @@ core::Status makeDexTypeDescriptor(std::string_view javaName,
 core::Status resolveDexMethodReference(std::span<const uint8_t> dex,
                                        uint32_t methodIndex,
                                        DexMethodReference& out);
+
+core::Status resolveDexFieldReference(std::span<const uint8_t> dex,
+                                      uint32_t fieldIndex,
+                                      DexFieldReference& out);
+
+core::Status resolveDexStaticFieldValue(std::span<const uint8_t> dex,
+                                        uint32_t fieldIndex,
+                                        DexStaticFieldValue& out);
 
 /// Looks up one concrete class_def in a fully validated classic DEX image.
 core::Status findDexClassDefinition(std::span<const uint8_t> dex,

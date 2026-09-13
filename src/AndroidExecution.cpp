@@ -69,6 +69,16 @@ bool isViewKind(AndroidObjectKind kind) noexcept {
            kind == AndroidObjectKind::SurfaceView;
 }
 
+std::string fieldIdentity(const DexFieldReference& reference) {
+    return reference.classDescriptor + "->" + reference.name + ":" + reference.typeDescriptor;
+}
+
+DexValueKind valueKindForField(std::string_view type) {
+    if (type == "J" || type == "D") return DexValueKind::Wide64;
+    if (!type.empty() && (type.front() == 'L' || type.front() == '[')) return DexValueKind::ObjectReference;
+    return DexValueKind::Int32;
+}
+
 std::string methodIdentity(const DexMethodReference& reference) {
     std::string identity;
     identity.reserve(reference.classDescriptor.size() + reference.name.size() +
@@ -113,6 +123,19 @@ public:
         if (!status) return status;
         result = handle;
         return core::Status::ok();
+    }
+
+    core::Status readStaticField(const DexFieldRequest& request, DexResult& result) override {
+        return context_.readStaticField(callerDex_, request.fieldIndex, result);
+    }
+    core::Status writeStaticField(const DexFieldRequest& request, const DexResult& value) override {
+        return context_.writeStaticField(callerDex_, request.fieldIndex, value);
+    }
+    core::Status readInstanceField(const DexFieldRequest& request, DexRegister object, DexResult& result) override {
+        return context_.readInstanceField(callerDex_, request.fieldIndex, object, result);
+    }
+    core::Status writeInstanceField(const DexFieldRequest& request, DexRegister object, const DexResult& value) override {
+        return context_.writeInstanceField(callerDex_, request.fieldIndex, object, value);
     }
 
 private:
@@ -227,6 +250,107 @@ core::Status AndroidExecutionContext::cachedMethodReference(const LoadedDex& dex
     if (!status) return status;
     dex.methodReferences.emplace(methodIndex, resolved);
     out = std::move(resolved);
+    return core::Status::ok();
+}
+
+core::Status AndroidExecutionContext::cachedFieldReference(const LoadedDex& dex,
+                                                         uint32_t fieldIndex,
+                                                         DexFieldReference& out) {
+    if (auto found = dex.fieldReferences.find(fieldIndex); found != dex.fieldReferences.end()) {
+        out = found->second;
+        return core::Status::ok();
+    }
+    DexFieldReference reference;
+    auto status = resolveDexFieldReference(dex.bytes, fieldIndex, reference);
+    if (!status) return status;
+    dex.fieldReferences.emplace(fieldIndex, reference);
+    out = std::move(reference);
+    return core::Status::ok();
+}
+
+core::Status AndroidExecutionContext::readStaticField(const LoadedDex& dex,
+                                                       uint32_t fieldIndex,
+                                                       DexResult& out) {
+    DexFieldReference reference;
+    auto status = cachedFieldReference(dex, fieldIndex, reference);
+    if (!status) return status;
+    const std::string key = fieldIdentity(reference);
+    if (auto found = staticFields_.find(key); found != staticFields_.end()) {
+        out = found->second;
+        return core::Status::ok();
+    }
+
+    DexResult value;
+    value.kind = valueKindForField(reference.typeDescriptor);
+    value.bits = 0;
+    DexStaticFieldValue initial;
+    status = resolveDexStaticFieldValue(dex.bytes, fieldIndex, initial);
+    if (!status && status.code != core::StatusCode::NotFound) return status;
+    if (status && initial.explicitValue) {
+        switch (initial.kind) {
+            case DexStaticValueKind::Int32:
+                value.kind = DexValueKind::Int32; value.bits = initial.bits; break;
+            case DexStaticValueKind::Wide64:
+                value.kind = DexValueKind::Wide64; value.bits = initial.bits; break;
+            case DexStaticValueKind::StringIndex: {
+                AndroidObjectHandle string = 0;
+                status = cachedStringObject(dex, static_cast<uint32_t>(initial.bits), string);
+                if (!status) return status;
+                value.kind = DexValueKind::ObjectReference; value.bits = string; break;
+            }
+            case DexStaticValueKind::NullReference:
+                value.kind = DexValueKind::ObjectReference; value.bits = 0; break;
+            case DexStaticValueKind::DefaultZero:
+                break;
+        }
+    } else if (!status && isFrameworkDescriptor(reference.classDescriptor)) {
+        return unsupported("Android framework static field is not implemented: " + key);
+    }
+    staticFields_.emplace(key, value);
+    out = value;
+    return core::Status::ok();
+}
+
+core::Status AndroidExecutionContext::writeStaticField(const LoadedDex& dex,
+                                                        uint32_t fieldIndex,
+                                                        const DexResult& value) {
+    DexFieldReference reference;
+    auto status = cachedFieldReference(dex, fieldIndex, reference);
+    if (!status) return status;
+    if (value.kind != valueKindForField(reference.typeDescriptor)) return invalid("Android static field write value kind does not match field type");
+    staticFields_[fieldIdentity(reference)] = value;
+    return core::Status::ok();
+}
+
+core::Status AndroidExecutionContext::readInstanceField(const LoadedDex& dex,
+                                                         uint32_t fieldIndex,
+                                                         AndroidObjectHandle objectHandle,
+                                                         DexResult& out) {
+    DexFieldReference reference;
+    auto status = cachedFieldReference(dex, fieldIndex, reference);
+    if (!status) return status;
+    auto* objectInfo = mutableObject(objectHandle);
+    if (objectInfo == nullptr) return invalid("Android instance field read uses null or invalid object");
+    const std::string key = fieldIdentity(reference);
+    if (auto found = objectInfo->instanceFields.find(key); found != objectInfo->instanceFields.end()) {
+        out = found->second;
+        return core::Status::ok();
+    }
+    out = {valueKindForField(reference.typeDescriptor), 0};
+    return core::Status::ok();
+}
+
+core::Status AndroidExecutionContext::writeInstanceField(const LoadedDex& dex,
+                                                          uint32_t fieldIndex,
+                                                          AndroidObjectHandle objectHandle,
+                                                          const DexResult& value) {
+    DexFieldReference reference;
+    auto status = cachedFieldReference(dex, fieldIndex, reference);
+    if (!status) return status;
+    auto* objectInfo = mutableObject(objectHandle);
+    if (objectInfo == nullptr) return invalid("Android instance field write uses null or invalid object");
+    if (value.kind != valueKindForField(reference.typeDescriptor)) return invalid("Android instance field write value kind does not match field type");
+    objectInfo->instanceFields[fieldIdentity(reference)] = value;
     return core::Status::ok();
 }
 
@@ -646,7 +770,12 @@ core::Status AndroidExecutionContext::executeDefinedMethodInternal(
     DexInterpreterOutcome outcome;
     status = interpretDexCode(code, frame, &delegate,
                               config_.maximumStepsPerMethod, outcome);
-    if (!status) return status;
+    if (!status) {
+        return core::Status::error(
+            status.code,
+            "Android DEX method " + method.classDescriptor + "->" + method.name +
+                method.prototypeDescriptor + ": " + status.message);
+    }
     if (outcome.exit != DexInterpreterExit::Returned) {
         return core::Status::error(core::StatusCode::InternalError,
                                    "Android interpreted method ended without a return");

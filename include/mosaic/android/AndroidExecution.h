@@ -74,6 +74,7 @@ struct AndroidObjectInfo {
     std::string textValue;
     AndroidObjectHandle contextHandle = 0;
     AndroidObjectHandle relatedHandle = 0;
+    std::unordered_map<std::string, DexResult> instanceFields;
 };
 
 struct AndroidActivityWindowBinding {
@@ -151,6 +152,7 @@ private:
         std::string entryName;
         std::vector<uint8_t> bytes;
         mutable std::unordered_map<uint32_t, DexMethodReference> methodReferences;
+        mutable std::unordered_map<uint32_t, DexFieldReference> fieldReferences;
         mutable std::unordered_map<uint32_t, std::string> typeDescriptors;
         mutable std::unordered_map<uint32_t, AndroidObjectHandle> stringObjects;
     };
@@ -167,6 +169,15 @@ private:
     core::Status cachedMethodReference(const LoadedDex& dex,
                                        uint32_t methodIndex,
                                        DexMethodReference& out);
+    core::Status cachedFieldReference(const LoadedDex& dex,
+                                      uint32_t fieldIndex,
+                                      DexFieldReference& out);
+    core::Status readStaticField(const LoadedDex& dex, uint32_t fieldIndex, DexResult& out);
+    core::Status writeStaticField(const LoadedDex& dex, uint32_t fieldIndex, const DexResult& value);
+    core::Status readInstanceField(const LoadedDex& dex, uint32_t fieldIndex,
+                                   AndroidObjectHandle object, DexResult& out);
+    core::Status writeInstanceField(const LoadedDex& dex, uint32_t fieldIndex,
+                                    AndroidObjectHandle object, const DexResult& value);
     core::Status cachedTypeDescriptor(const LoadedDex& dex,
                                       uint32_t typeIndex,
                                       std::string& out);
@@ -211,6 +222,7 @@ private:
     std::vector<LoadedDex> dexFiles_;
     std::vector<AndroidObjectInfo> objects_;
     std::unordered_map<std::string, AndroidObjectHandle> internedStrings_;
+    std::unordered_map<std::string, DexResult> staticFields_;
     std::unordered_map<AndroidObjectHandle, AndroidActivityWindowBinding> activityWindows_;
     std::unordered_map<AndroidObjectHandle, std::shared_ptr<AndroidNativeWindow>> surfaceWindows_;
     AndroidObjectHandle contentViewHandle_ = 0;

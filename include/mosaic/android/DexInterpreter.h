@@ -81,6 +81,11 @@ struct DexTypeRequest {
     uint32_t dexPc = 0;
 };
 
+struct DexFieldRequest {
+    uint32_t fieldIndex = 0;
+    uint32_t dexPc = 0;
+};
+
 /// Runtime-neutral semantic boundary for operations that require class/string
 /// metadata or leave the current method. Android object storage, framework
 /// dispatch and JNI remain above the opcode engine.
@@ -101,6 +106,23 @@ public:
                                      DexRegister&) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "DEX object allocation is not implemented by runtime delegate");
+    }
+
+    virtual core::Status readStaticField(const DexFieldRequest&, DexResult&) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "DEX static field read is not implemented by runtime delegate");
+    }
+    virtual core::Status writeStaticField(const DexFieldRequest&, const DexResult&) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "DEX static field write is not implemented by runtime delegate");
+    }
+    virtual core::Status readInstanceField(const DexFieldRequest&, DexRegister, DexResult&) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "DEX instance field read is not implemented by runtime delegate");
+    }
+    virtual core::Status writeInstanceField(const DexFieldRequest&, DexRegister, const DexResult&) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "DEX instance field write is not implemented by runtime delegate");
     }
 };
 

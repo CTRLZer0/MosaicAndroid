@@ -180,6 +180,39 @@ core::Status dispatchNewInstance(DexInterpreterDelegate* delegate,
     return status;
 }
 
+core::Status dispatchFieldRead(DexInterpreterDelegate* delegate,
+                               bool isStatic,
+                               uint8_t opcode,
+                               uint32_t pc,
+                               uint32_t fieldIndex,
+                               DexRegister object,
+                               DexResult& result,
+                               DexInterpreterOutcome& out) {
+    if (delegate == nullptr) return missingDelegate(out, pc, opcode, "DEX field read requires a runtime delegate");
+    DexFieldRequest request{fieldIndex, pc};
+    result = {};
+    auto status = isStatic ? delegate->readStaticField(request, result)
+                           : delegate->readInstanceField(request, object, result);
+    if (!status) markRuntimeError(out, pc, opcode);
+    return status;
+}
+
+core::Status dispatchFieldWrite(DexInterpreterDelegate* delegate,
+                                bool isStatic,
+                                uint8_t opcode,
+                                uint32_t pc,
+                                uint32_t fieldIndex,
+                                DexRegister object,
+                                const DexResult& value,
+                                DexInterpreterOutcome& out) {
+    if (delegate == nullptr) return missingDelegate(out, pc, opcode, "DEX field write requires a runtime delegate");
+    DexFieldRequest request{fieldIndex, pc};
+    auto status = isStatic ? delegate->writeStaticField(request, value)
+                           : delegate->writeInstanceField(request, object, value);
+    if (!status) markRuntimeError(out, pc, opcode);
+    return status;
+}
+
 }  // namespace
 
 core::Status parseDexCodeItem(std::span<const uint8_t> dex,
@@ -661,6 +694,63 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = target;
                 break;
             }
+            case 0x52: case 0x53: case 0x54: case 0x55: case 0x56: case 0x57: case 0x58:
+            case 0x59: case 0x5a: case 0x5b: case 0x5c: case 0x5d: case 0x5e: case 0x5f: {
+                if (!validCodeRange(code, pc, 2)) return invalidInstruction(out, pc, opcode, "truncated DEX instance field access");
+                const uint32_t valueReg = (first >> 8u) & 0x0fu;
+                const uint32_t objectReg = (first >> 12u) & 0x0fu;
+                if (!validRegister(frame, valueReg) || !validRegister(frame, objectReg))
+                    return invalidInstruction(out, pc, opcode, "DEX instance field register exceeds frame");
+                const bool write = opcode >= 0x59;
+                const uint8_t family = write ? static_cast<uint8_t>(opcode - 0x59) : static_cast<uint8_t>(opcode - 0x52);
+                const bool wide = family == 1;
+                const bool objectValue = family == 2;
+                if (wide && !validWideRegister(frame, valueReg))
+                    return invalidInstruction(out, pc, opcode, "DEX wide instance field register pair exceeds frame");
+                DexResult value;
+                if (write) {
+                    value.kind = wide ? DexValueKind::Wide64 : (objectValue ? DexValueKind::ObjectReference : DexValueKind::Int32);
+                    value.bits = wide ? readWide(frame, valueReg) : frame.registers[valueReg];
+                    auto status = dispatchFieldWrite(delegate, false, opcode, pc, code.instructions[pc + 1],
+                                                     frame.registers[objectReg], value, out);
+                    if (!status) return status;
+                } else {
+                    auto status = dispatchFieldRead(delegate, false, opcode, pc, code.instructions[pc + 1],
+                                                    frame.registers[objectReg], value, out);
+                    if (!status) return status;
+                    const DexValueKind expected = wide ? DexValueKind::Wide64 : (objectValue ? DexValueKind::ObjectReference : DexValueKind::Int32);
+                    if (value.kind != expected) return invalidInstruction(out, pc, opcode, "DEX instance field runtime returned wrong value kind");
+                    if (wide) writeWide(frame, valueReg, value.bits); else frame.registers[valueReg] = static_cast<uint32_t>(value.bits);
+                }
+                frame.dexPc = pc + 2;
+                break;
+            }
+            case 0x60: case 0x61: case 0x62: case 0x63: case 0x64: case 0x65: case 0x66:
+            case 0x67: case 0x68: case 0x69: case 0x6a: case 0x6b: case 0x6c: case 0x6d: {
+                if (!validCodeRange(code, pc, 2)) return invalidInstruction(out, pc, opcode, "truncated DEX static field access");
+                const uint32_t valueReg = first >> 8u;
+                if (!validRegister(frame, valueReg)) return invalidInstruction(out, pc, opcode, "DEX static field register exceeds frame");
+                const bool write = opcode >= 0x67;
+                const uint8_t family = write ? static_cast<uint8_t>(opcode - 0x67) : static_cast<uint8_t>(opcode - 0x60);
+                const bool wide = family == 1;
+                const bool objectValue = family == 2;
+                if (wide && !validWideRegister(frame, valueReg)) return invalidInstruction(out, pc, opcode, "DEX wide static field register pair exceeds frame");
+                DexResult value;
+                if (write) {
+                    value.kind = wide ? DexValueKind::Wide64 : (objectValue ? DexValueKind::ObjectReference : DexValueKind::Int32);
+                    value.bits = wide ? readWide(frame, valueReg) : frame.registers[valueReg];
+                    auto status = dispatchFieldWrite(delegate, true, opcode, pc, code.instructions[pc + 1], 0, value, out);
+                    if (!status) return status;
+                } else {
+                    auto status = dispatchFieldRead(delegate, true, opcode, pc, code.instructions[pc + 1], 0, value, out);
+                    if (!status) return status;
+                    const DexValueKind expected = wide ? DexValueKind::Wide64 : (objectValue ? DexValueKind::ObjectReference : DexValueKind::Int32);
+                    if (value.kind != expected) return invalidInstruction(out, pc, opcode, "DEX static field runtime returned wrong value kind");
+                    if (wide) writeWide(frame, valueReg, value.bits); else frame.registers[valueReg] = static_cast<uint32_t>(value.bits);
+                }
+                frame.dexPc = pc + 2;
+                break;
+            }
             case 0x6e: case 0x6f: case 0x70: case 0x71: case 0x72: {
                 if (!validCodeRange(code, pc, 3)) {
                     return invalidInstruction(out, pc, opcode, "truncated DEX invoke-kind");
@@ -737,8 +827,13 @@ core::Status interpretDexCode(const DexCodeItemView& code,
             }
             default:
                 out.exit = DexInterpreterExit::UnhandledOpcode;
-                return core::Status::error(core::StatusCode::Unsupported,
-                                           "DEX opcode is not implemented by the baseline interpreter");
+                out.dexPc = pc;
+                out.opcode = opcode;
+                return core::Status::error(
+                    core::StatusCode::Unsupported,
+                    "DEX opcode " + std::to_string(static_cast<unsigned>(opcode)) +
+                        " at code-unit pc " + std::to_string(pc) +
+                        " is not implemented by the baseline interpreter");
         }
 
         if (frame.dexPc >= code.instructions.size()) {
