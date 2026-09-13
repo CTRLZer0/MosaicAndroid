@@ -454,7 +454,45 @@ core::Status AndroidRuntimeSession::flushPresentation() {
     return status;
 }
 
+core::Status AndroidRuntimeSession::dispatchInput(AndroidRuntimeInputEvent event) {
+    if (state_ == AndroidRuntimeSessionState::Terminated || backend_ == nullptr) {
+        return invalid("Android runtime session is terminated");
+    }
+
+    const bool routed = backend_->routeWindowInput(
+        event.event, [this, event = std::move(event)](AndroidWindowID windowID,
+                                                      const input::InputEvent& routedEvent) mutable {
+            event.windowID = windowID;
+            event.event = routedEvent;
+            std::lock_guard lock(inputQueue_->mutex);
+            if (inputQueue_->pending.size() >= kMaximumPendingInputEvents) {
+                inputQueue_->pending.pop_front();
+            }
+            inputQueue_->pending.push_back(std::move(event));
+        });
+    if (!routed) {
+        return core::Status::error(core::StatusCode::NotFound,
+                                   "Android runtime input has no eligible target window");
+    }
+    return core::Status::ok();
+}
+
+std::vector<AndroidRuntimeInputEvent> AndroidRuntimeSession::takePendingInputEvents() {
+    std::vector<AndroidRuntimeInputEvent> result;
+    std::lock_guard lock(inputQueue_->mutex);
+    result.reserve(inputQueue_->pending.size());
+    while (!inputQueue_->pending.empty()) {
+        result.push_back(std::move(inputQueue_->pending.front()));
+        inputQueue_->pending.pop_front();
+    }
+    return result;
+}
+
 void AndroidRuntimeSession::releaseRuntimeObjects() noexcept {
+    if (inputQueue_ != nullptr) {
+        std::lock_guard lock(inputQueue_->mutex);
+        inputQueue_->pending.clear();
+    }
     launcherGraphics_.reset();
     execution_.reset();
     launcherActivityHandle_ = 0;

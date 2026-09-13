@@ -17,8 +17,10 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -33,6 +35,7 @@
 #include <mosaic/android/DexFile.h>
 #include <mosaic/android/DexMetadata.h>
 #include <mosaic/core/Status.h>
+#include <mosaic/input/InputSubsystem.h>
 
 namespace mosaic::android {
 
@@ -59,6 +62,14 @@ struct AndroidRuntimeSessionConfig {
     uint32_t screenWidth = 0;
     uint32_t screenHeight = 0;
     windowserver::WindowFrame launcherFrame;
+};
+
+struct AndroidRuntimeInputEvent {
+    AndroidWindowID windowID = 0;
+    input::InputEvent event;
+    uint32_t buttons = 0;
+    uint32_t button = 0;
+    std::string text;
 };
 
 class AndroidRuntimeSession {
@@ -91,6 +102,8 @@ public:
                                      uint32_t width,
                                      uint32_t height,
                                      uint32_t sourceStride);
+    core::Status dispatchInput(AndroidRuntimeInputEvent event);
+    std::vector<AndroidRuntimeInputEvent> takePendingInputEvents();
 
     AndroidGraphicsSurface* launcherGraphicsSurface() noexcept {
         return state_ != AndroidRuntimeSessionState::Terminated ? launcherGraphics_.get() : nullptr;
@@ -121,6 +134,13 @@ public:
     }
 
 private:
+    struct InputQueueState {
+        std::mutex mutex;
+        std::deque<AndroidRuntimeInputEvent> pending;
+    };
+
+    static constexpr size_t kMaximumPendingInputEvents = 4096;
+
     core::Status ensureLauncherWindow();
     core::Status ensureLauncherOnCreate();
     void synchronizeStateFromLauncher() noexcept;
@@ -135,6 +155,7 @@ private:
     AndroidObjectHandle launcherActivityHandle_ = 0;
     bool launcherOnCreateExecuted_ = false;
     bool launcherCreated_ = false;
+    std::shared_ptr<InputQueueState> inputQueue_ = std::make_shared<InputQueueState>();
     AndroidRuntimeSessionState state_ = AndroidRuntimeSessionState::Terminated;
 };
 
