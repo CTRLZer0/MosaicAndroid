@@ -44,12 +44,17 @@ namespace mosaic::android {
 
 class AndroidPlatformBackend;
 class AndroidNativeMethodInvoker;
+class AndroidResourceTable;
+struct AndroidBinaryXmlNode;
 
 using AndroidObjectHandle = uint32_t;
 
 enum class AndroidObjectKind : uint8_t {
     Generic,
     String,
+    Integer,
+    ObjectArray,
+    ContentResolver,
     Activity,
     View,
     TextView,
@@ -58,8 +63,17 @@ enum class AndroidObjectKind : uint8_t {
     Surface,
 };
 
+struct AndroidRuntimeProfile {
+    // Virtual Android platform identity. AOSP Build.VERSION reads these from
+    // ro.build.version.* system properties; Mosaic keeps them host-neutral.
+    uint32_t sdkInt = 37;
+    std::string release = "17";
+    std::string androidId = "4d6f736169630001";
+};
+
 struct AndroidExecutionConfig {
     std::filesystem::path apkPath;
+    AndroidRuntimeProfile profile;
     std::vector<std::string> dexEntries;
     uint32_t maximumCallDepth = 128;
     uint64_t maximumStepsPerMethod = 1'000'000;
@@ -72,7 +86,13 @@ struct AndroidObjectInfo {
     std::string classDescriptor;
     std::string stringValue;
     std::string textValue;
+    int32_t intValue = 0;
+    std::string arrayDescriptor;
+    std::vector<DexResult> arrayElements;
+    uint32_t viewID = 0;
     AndroidObjectHandle contextHandle = 0;
+    AndroidObjectHandle longClickListenerHandle = 0;
+    std::vector<AndroidObjectHandle> children;
     AndroidObjectHandle relatedHandle = 0;
     std::unordered_map<std::string, DexResult> instanceFields;
 };
@@ -181,11 +201,27 @@ private:
     core::Status cachedTypeDescriptor(const LoadedDex& dex,
                                       uint32_t typeIndex,
                                       std::string& out);
+    core::Status isInstanceOf(const LoadedDex& dex, uint32_t typeIndex,
+                              AndroidObjectHandle object, bool& out);
+    core::Status newArray(const LoadedDex& dex, uint32_t typeIndex, uint32_t length,
+                          AndroidObjectHandle& out);
+    core::Status arrayLength(AndroidObjectHandle array, uint32_t& out) const;
+    core::Status readArrayElement(AndroidObjectHandle array, uint32_t index, DexResult& out) const;
+    core::Status writeArrayElement(AndroidObjectHandle array, uint32_t index, const DexResult& value);
     core::Status cachedStringObject(const LoadedDex& dex,
                                     uint32_t stringIndex,
                                     AndroidObjectHandle& out);
     core::Status ensureSurfaceForView(AndroidObjectHandle surfaceView,
                                       AndroidObjectHandle& surfaceOut);
+    core::Status inflateLayoutResource(uint32_t resourceID,
+                                       AndroidObjectHandle context,
+                                       AndroidObjectHandle& rootOut);
+    core::Status inflateXmlNode(const AndroidBinaryXmlNode& node,
+                                AndroidObjectHandle context,
+                                AndroidObjectHandle& out);
+    AndroidObjectHandle findViewById(AndroidObjectHandle root, uint32_t viewID) const noexcept;
+    core::Status formatStringResource(uint32_t resourceID, AndroidObjectHandle arguments,
+                                      std::string& out) const;
 
     core::Status executeDefinedMethodInternal(const LoadedDex& dex,
                                               const DexMethodDefinition& method,
@@ -220,6 +256,7 @@ private:
     AndroidPlatformBackend* backend_ = nullptr;
     std::weak_ptr<AndroidNativeMethodInvoker> nativeMethodInvoker_;
     std::vector<LoadedDex> dexFiles_;
+    std::shared_ptr<AndroidResourceTable> resourceTable_;
     std::vector<AndroidObjectInfo> objects_;
     std::unordered_map<std::string, AndroidObjectHandle> internedStrings_;
     std::unordered_map<std::string, DexResult> staticFields_;

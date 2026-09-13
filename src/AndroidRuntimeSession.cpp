@@ -246,6 +246,7 @@ core::Status AndroidRuntimeSession::create(AndroidPreparedPackage package,
     if (package.launcherOnCreate.has_value()) {
         AndroidExecutionConfig executionConfig;
         executionConfig.apkPath = package.launch.apkPath;
+        executionConfig.profile = config.profile;
         executionConfig.dexEntries = package.launch.dexEntries;
         status = AndroidExecutionContext::create(std::move(executionConfig),
                                                  backend.get(), execution);

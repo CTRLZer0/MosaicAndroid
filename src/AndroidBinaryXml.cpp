@@ -134,6 +134,11 @@ core::Status AndroidBinaryXmlDocument::parse(
                 attribute.rawValue = *raw;
                 attribute.dataType = data[offset + 15];
                 attribute.data = read32(data.data() + offset + 16);
+                if (attribute.rawValue.empty() && attribute.dataType == 0x03u) {
+                    const auto typed = strings.get(attribute.data);
+                    if (!typed) return invalid("Android binary XML typed string index is invalid");
+                    attribute.rawValue = *typed;
+                }
                 if (attrNameIndex < resourceMap.size()) attribute.resourceID = resourceMap[attrNameIndex];
                 node.attributes.push_back(std::move(attribute));
             }

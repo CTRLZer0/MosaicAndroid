@@ -108,6 +108,30 @@ public:
                                    "DEX object allocation is not implemented by runtime delegate");
     }
 
+    /// Implements ART check-cast / instance-of assignability against the
+    /// runtime object model. Null is assignable to every reference type.
+    virtual core::Status isInstanceOf(const DexTypeRequest&, DexRegister, bool&) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "DEX runtime type checks are not implemented by runtime delegate");
+    }
+
+    virtual core::Status newArray(const DexTypeRequest&, uint32_t, DexRegister&) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "DEX array allocation is not implemented by runtime delegate");
+    }
+    virtual core::Status arrayLength(DexRegister, uint32_t&) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "DEX array length is not implemented by runtime delegate");
+    }
+    virtual core::Status readArrayElement(DexRegister, uint32_t, DexResult&) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "DEX array reads are not implemented by runtime delegate");
+    }
+    virtual core::Status writeArrayElement(DexRegister, uint32_t, const DexResult&) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "DEX array writes are not implemented by runtime delegate");
+    }
+
     virtual core::Status readStaticField(const DexFieldRequest&, DexResult&) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "DEX static field read is not implemented by runtime delegate");

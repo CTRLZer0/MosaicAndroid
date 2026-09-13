@@ -180,6 +180,67 @@ core::Status dispatchNewInstance(DexInterpreterDelegate* delegate,
     return status;
 }
 
+core::Status dispatchTypeCheck(DexInterpreterDelegate* delegate,
+                               uint8_t opcode,
+                               uint32_t pc,
+                               uint32_t typeIndex,
+                               DexRegister object,
+                               bool& result,
+                               DexInterpreterOutcome& out) {
+    if (delegate == nullptr) {
+        return missingDelegate(out, pc, opcode,
+                               "DEX runtime type check requires a runtime delegate");
+    }
+    DexTypeRequest request{typeIndex, pc};
+    result = false;
+    auto status = delegate->isInstanceOf(request, object, result);
+    if (!status) markRuntimeError(out, pc, opcode);
+    return status;
+}
+
+core::Status dispatchNewArray(DexInterpreterDelegate* delegate,
+                              uint8_t opcode, uint32_t pc, uint32_t typeIndex,
+                              uint32_t length, DexRegister& result,
+                              DexInterpreterOutcome& out) {
+    if (delegate == nullptr) return missingDelegate(out, pc, opcode, "DEX new-array requires a runtime delegate");
+    DexTypeRequest request{typeIndex, pc};
+    result = 0;
+    auto status = delegate->newArray(request, length, result);
+    if (!status) markRuntimeError(out, pc, opcode);
+    return status;
+}
+
+core::Status dispatchArrayLength(DexInterpreterDelegate* delegate,
+                                 uint8_t opcode, uint32_t pc, DexRegister array,
+                                 uint32_t& result, DexInterpreterOutcome& out) {
+    if (delegate == nullptr) return missingDelegate(out, pc, opcode, "DEX array-length requires a runtime delegate");
+    result = 0;
+    auto status = delegate->arrayLength(array, result);
+    if (!status) markRuntimeError(out, pc, opcode);
+    return status;
+}
+
+core::Status dispatchArrayRead(DexInterpreterDelegate* delegate,
+                               uint8_t opcode, uint32_t pc, DexRegister array,
+                               uint32_t index, DexResult& result,
+                               DexInterpreterOutcome& out) {
+    if (delegate == nullptr) return missingDelegate(out, pc, opcode, "DEX array read requires a runtime delegate");
+    result = {};
+    auto status = delegate->readArrayElement(array, index, result);
+    if (!status) markRuntimeError(out, pc, opcode);
+    return status;
+}
+
+core::Status dispatchArrayWrite(DexInterpreterDelegate* delegate,
+                                uint8_t opcode, uint32_t pc, DexRegister array,
+                                uint32_t index, const DexResult& value,
+                                DexInterpreterOutcome& out) {
+    if (delegate == nullptr) return missingDelegate(out, pc, opcode, "DEX array write requires a runtime delegate");
+    auto status = delegate->writeArrayElement(array, index, value);
+    if (!status) markRuntimeError(out, pc, opcode);
+    return status;
+}
+
 core::Status dispatchFieldRead(DexInterpreterDelegate* delegate,
                                bool isStatic,
                                uint8_t opcode,
@@ -575,6 +636,75 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = pc + 3;
                 break;
             }
+            case 0x1f: {  // check-cast vAA, type@BBBB (21c)
+                if (!validCodeRange(code, pc, 2)) {
+                    return invalidInstruction(out, pc, opcode, "truncated DEX check-cast");
+                }
+                const uint32_t objectReg = first >> 8u;
+                if (!validRegister(frame, objectReg)) {
+                    return invalidInstruction(out, pc, opcode, "DEX check-cast register exceeds frame");
+                }
+                bool assignable = false;
+                auto status = dispatchTypeCheck(delegate, opcode, pc, code.instructions[pc + 1],
+                                                frame.registers[objectReg], assignable, out);
+                if (!status) return status;
+                if (!assignable) {
+                    markRuntimeError(out, pc, opcode);
+                    return core::Status::error(core::StatusCode::InvalidArgument,
+                                               "DEX check-cast would throw ClassCastException");
+                }
+                frame.dexPc = pc + 2;
+                break;
+            }
+            case 0x20: {  // instance-of vA, vB, type@CCCC (22c)
+                if (!validCodeRange(code, pc, 2)) {
+                    return invalidInstruction(out, pc, opcode, "truncated DEX instance-of");
+                }
+                const uint32_t dst = (first >> 8u) & 0x0fu;
+                const uint32_t objectReg = (first >> 12u) & 0x0fu;
+                if (!validRegister(frame, dst) || !validRegister(frame, objectReg)) {
+                    return invalidInstruction(out, pc, opcode, "DEX instance-of register exceeds frame");
+                }
+                bool assignable = false;
+                auto status = dispatchTypeCheck(delegate, opcode, pc, code.instructions[pc + 1],
+                                                frame.registers[objectReg], assignable, out);
+                if (!status) return status;
+                frame.registers[dst] = assignable ? 1u : 0u;
+                frame.dexPc = pc + 2;
+                break;
+            }
+            case 0x21: {  // array-length vA, vB (12x)
+                const uint32_t dst = (first >> 8u) & 0x0fu;
+                const uint32_t arrayReg = (first >> 12u) & 0x0fu;
+                if (!validRegister(frame, dst) || !validRegister(frame, arrayReg))
+                    return invalidInstruction(out, pc, opcode, "DEX array-length register exceeds frame");
+                uint32_t length = 0;
+                auto status = dispatchArrayLength(delegate, opcode, pc, frame.registers[arrayReg], length, out);
+                if (!status) return status;
+                frame.registers[dst] = length;
+                frame.dexPc = pc + 1;
+                break;
+            }
+            case 0x23: {  // new-array vA, vB, type@CCCC (22c)
+                if (!validCodeRange(code, pc, 2))
+                    return invalidInstruction(out, pc, opcode, "truncated DEX new-array");
+                const uint32_t dst = (first >> 8u) & 0x0fu;
+                const uint32_t lengthReg = (first >> 12u) & 0x0fu;
+                if (!validRegister(frame, dst) || !validRegister(frame, lengthReg))
+                    return invalidInstruction(out, pc, opcode, "DEX new-array register exceeds frame");
+                const int32_t signedLength = asSigned32(frame.registers[lengthReg]);
+                if (signedLength < 0) {
+                    markRuntimeError(out, pc, opcode);
+                    return core::Status::error(core::StatusCode::InvalidArgument, "DEX new-array would throw NegativeArraySizeException");
+                }
+                DexRegister array = 0;
+                auto status = dispatchNewArray(delegate, opcode, pc, code.instructions[pc + 1],
+                                               static_cast<uint32_t>(signedLength), array, out);
+                if (!status) return status;
+                frame.registers[dst] = array;
+                frame.dexPc = pc + 2;
+                break;
+            }
             case 0x22: {  // new-instance vAA, type@BBBB (21c)
                 if (!validCodeRange(code, pc, 2)) {
                     return invalidInstruction(out, pc, opcode, "truncated DEX new-instance");
@@ -692,6 +822,40 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                     return invalidInstruction(out, pc, opcode, "DEX if-testz target is invalid");
                 }
                 frame.dexPc = target;
+                break;
+            }
+            case 0x44: case 0x45: case 0x46: case 0x47: case 0x48: case 0x49: case 0x4a:
+            case 0x4b: case 0x4c: case 0x4d: case 0x4e: case 0x4f: case 0x50: case 0x51: {
+                if (!validCodeRange(code, pc, 2)) return invalidInstruction(out, pc, opcode, "truncated DEX array access");
+                const uint32_t valueReg = first >> 8u;
+                const uint16_t regs = code.instructions[pc + 1];
+                const uint32_t arrayReg = regs & 0xffu;
+                const uint32_t indexReg = regs >> 8u;
+                if (!validRegister(frame, valueReg) || !validRegister(frame, arrayReg) || !validRegister(frame, indexReg))
+                    return invalidInstruction(out, pc, opcode, "DEX array access register exceeds frame");
+                const bool write = opcode >= 0x4b;
+                const uint8_t family = write ? static_cast<uint8_t>(opcode - 0x4b) : static_cast<uint8_t>(opcode - 0x44);
+                const bool wide = family == 1;
+                const bool objectValue = family == 2;
+                if (wide && !validWideRegister(frame, valueReg))
+                    return invalidInstruction(out, pc, opcode, "DEX wide array register pair exceeds frame");
+                const DexValueKind expected = wide ? DexValueKind::Wide64 :
+                    (objectValue ? DexValueKind::ObjectReference : DexValueKind::Int32);
+                if (write) {
+                    DexResult value{expected, wide ? readWide(frame, valueReg) : frame.registers[valueReg]};
+                    auto status = dispatchArrayWrite(delegate, opcode, pc, frame.registers[arrayReg],
+                                                     frame.registers[indexReg], value, out);
+                    if (!status) return status;
+                } else {
+                    DexResult value;
+                    auto status = dispatchArrayRead(delegate, opcode, pc, frame.registers[arrayReg],
+                                                    frame.registers[indexReg], value, out);
+                    if (!status) return status;
+                    if (value.kind != expected) return invalidInstruction(out, pc, opcode, "DEX array runtime returned wrong value kind");
+                    if (wide) writeWide(frame, valueReg, value.bits);
+                    else frame.registers[valueReg] = static_cast<uint32_t>(value.bits);
+                }
+                frame.dexPc = pc + 2;
                 break;
             }
             case 0x52: case 0x53: case 0x54: case 0x55: case 0x56: case 0x57: case 0x58:

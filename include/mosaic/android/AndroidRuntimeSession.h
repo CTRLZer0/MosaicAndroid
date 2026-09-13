@@ -58,6 +58,7 @@ enum class AndroidRuntimeSessionState : uint8_t { Prepared, Foreground, Backgrou
 
 struct AndroidRuntimeSessionConfig {
     MosaicAndroidBackendConfig backend;
+    AndroidRuntimeProfile profile;
     std::string inputKey;
     uint32_t screenWidth = 0;
     uint32_t screenHeight = 0;

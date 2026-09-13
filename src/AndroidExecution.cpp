@@ -13,6 +13,8 @@
  * - 2026-08-31: initial app call stack and Activity framework dispatch.
  */
 #include <mosaic/android/AndroidExecution.h>
+#include <mosaic/android/AndroidBinaryXml.h>
+#include <mosaic/android/AndroidResourceTable.h>
 #include <mosaic/android/AndroidResources.h>
 
 #include <mosaic/android/AndroidNativeMethodInvoker.h>
@@ -54,14 +56,33 @@ bool isFrameworkDescriptor(std::string_view descriptor) noexcept {
 }
 
 AndroidObjectKind kindForDescriptor(std::string_view descriptor) noexcept {
+    if (!descriptor.empty() && descriptor.front() == '[') return AndroidObjectKind::ObjectArray;
     if (descriptor == "Ljava/lang/String;") return AndroidObjectKind::String;
+    if (descriptor == "Ljava/lang/Integer;") return AndroidObjectKind::Integer;
+    if (descriptor == "Landroid/content/ContentResolver;") return AndroidObjectKind::ContentResolver;
     if (descriptor == "Landroid/widget/TextView;") return AndroidObjectKind::TextView;
     if (descriptor == "Landroid/view/SurfaceView;") return AndroidObjectKind::SurfaceView;
     if (descriptor == "Landroid/view/SurfaceHolder;") return AndroidObjectKind::SurfaceHolder;
     if (descriptor == "Landroid/view/Surface;") return AndroidObjectKind::Surface;
     if (descriptor == "Landroid/view/View;") return AndroidObjectKind::View;
     if (descriptor == "Landroid/app/Activity;") return AndroidObjectKind::Activity;
+    if (descriptor.starts_with("Landroid/widget/") || descriptor.starts_with("Landroid/view/"))
+        return AndroidObjectKind::View;
     return AndroidObjectKind::Generic;
+}
+
+std::string layoutDescriptor(std::string_view tag) {
+    if (tag.empty()) return {};
+    if (tag == "View") return "Landroid/view/View;";
+    std::string body;
+    if (tag.find('.') != std::string_view::npos) {
+        body.assign(tag);
+        std::replace(body.begin(), body.end(), '.', '/');
+    } else {
+        body = "android/widget/";
+        body.append(tag);
+    }
+    return "L" + body + ";";
 }
 
 bool isViewKind(AndroidObjectKind kind) noexcept {
@@ -125,6 +146,28 @@ public:
         return core::Status::ok();
     }
 
+    core::Status isInstanceOf(const DexTypeRequest& request,
+                              DexRegister object, bool& result) override {
+        return context_.isInstanceOf(callerDex_, request.typeIndex, object, result);
+    }
+
+    core::Status newArray(const DexTypeRequest& request, uint32_t length,
+                          DexRegister& result) override {
+        AndroidObjectHandle handle = 0;
+        auto status = context_.newArray(callerDex_, request.typeIndex, length, handle);
+        result = handle;
+        return status;
+    }
+    core::Status arrayLength(DexRegister array, uint32_t& result) override {
+        return context_.arrayLength(array, result);
+    }
+    core::Status readArrayElement(DexRegister array, uint32_t index, DexResult& result) override {
+        return context_.readArrayElement(array, index, result);
+    }
+    core::Status writeArrayElement(DexRegister array, uint32_t index, const DexResult& value) override {
+        return context_.writeArrayElement(array, index, value);
+    }
+
     core::Status readStaticField(const DexFieldRequest& request, DexResult& result) override {
         return context_.readStaticField(callerDex_, request.fieldIndex, result);
     }
@@ -163,6 +206,15 @@ core::Status AndroidExecutionContext::create(AndroidExecutionConfig config,
     auto context = std::make_shared<AndroidExecutionContext>();
     context->config_ = std::move(config);
     context->backend_ = backend;
+    std::shared_ptr<AndroidResourceTable> resources;
+    auto resourceStatus = AndroidResourceTable::loadFromApk(context->config_.apkPath, resources);
+    if (resourceStatus) {
+        context->resourceTable_ = std::move(resources);
+    } else if (resourceStatus.code != core::StatusCode::NotFound) {
+        return core::Status::error(resourceStatus.code,
+                                   std::string("Android execution rejected resources.arsc: ") +
+                                       resourceStatus.message);
+    }
     context->dexFiles_.reserve(context->config_.dexEntries.size());
 
     for (const auto& entry : context->config_.dexEntries) {
@@ -196,8 +248,9 @@ core::Status AndroidExecutionContext::create(AndroidExecutionConfig config,
 core::Status AndroidExecutionContext::allocateObject(std::string_view classDescriptor,
                                                      AndroidObjectHandle& out) {
     out = 0;
-    if (!isObjectDescriptor(classDescriptor)) {
-        return invalid("Android object allocation requires an object type descriptor");
+    if (!(isObjectDescriptor(classDescriptor) ||
+          (!classDescriptor.empty() && classDescriptor.front() == '['))) {
+        return invalid("Android object allocation requires a reference type descriptor");
     }
     if (objects_.size() >= config_.maximumObjects ||
         objects_.size() >= static_cast<size_t>(std::numeric_limits<AndroidObjectHandle>::max() - 1u)) {
@@ -275,6 +328,19 @@ core::Status AndroidExecutionContext::readStaticField(const LoadedDex& dex,
     auto status = cachedFieldReference(dex, fieldIndex, reference);
     if (!status) return status;
     const std::string key = fieldIdentity(reference);
+    if (reference.classDescriptor == "Landroid/os/Build$VERSION;" &&
+        reference.name == "SDK_INT" && reference.typeDescriptor == "I") {
+        out = {DexValueKind::Int32, config_.profile.sdkInt};
+        return core::Status::ok();
+    }
+    if (reference.classDescriptor == "Landroid/os/Build$VERSION;" &&
+        reference.name == "RELEASE" && reference.typeDescriptor == "Ljava/lang/String;") {
+        AndroidObjectHandle string = 0;
+        auto status = internString(config_.profile.release, string);
+        if (!status) return status;
+        out = {DexValueKind::ObjectReference, string};
+        return core::Status::ok();
+    }
     if (auto found = staticFields_.find(key); found != staticFields_.end()) {
         out = found->second;
         return core::Status::ok();
@@ -370,6 +436,136 @@ core::Status AndroidExecutionContext::cachedTypeDescriptor(const LoadedDex& dex,
     return core::Status::ok();
 }
 
+core::Status AndroidExecutionContext::isInstanceOf(const LoadedDex& dex,
+                                                   uint32_t typeIndex,
+                                                   AndroidObjectHandle objectHandle,
+                                                   bool& out) {
+    out = false;
+    std::string target;
+    auto status = cachedTypeDescriptor(dex, typeIndex, target);
+    if (!status) return status;
+    if (!(isObjectDescriptor(target) || (!target.empty() && target.front() == '['))) {
+        return invalid("Android runtime type check target is not a reference type");
+    }
+    if (objectHandle == 0) {
+        out = true;
+        return core::Status::ok();
+    }
+    const auto* value = object(objectHandle);
+    if (value == nullptr) return invalid("Android runtime type check uses an invalid object handle");
+    if (value->classDescriptor == target || target == "Ljava/lang/Object;") {
+        out = true;
+        return core::Status::ok();
+    }
+
+    // Framework relations needed by the object model are explicit rather than
+    // inferred from descriptor spelling. This mirrors ART's assignability check
+    // while keeping framework class metadata host-neutral.
+    if (target == "Landroid/view/View;" && isViewKind(value->kind)) {
+        out = true;
+        return core::Status::ok();
+    }
+    if (value->kind == AndroidObjectKind::Activity &&
+        (target == "Landroid/content/Context;" ||
+         target == "Landroid/content/ContextWrapper;" ||
+         target == "Landroid/view/ContextThemeWrapper;")) {
+        out = true;
+        return core::Status::ok();
+    }
+    if (value->kind == AndroidObjectKind::String && target == "Ljava/lang/CharSequence;") {
+        out = true;
+        return core::Status::ok();
+    }
+
+    // Application classes retain their DEX superclass chain. Walk it until a
+    // framework boundary is reached, matching ART's resolved-class ancestry.
+    std::string current = value->classDescriptor;
+    for (uint32_t depth = 0; depth < kMaximumHierarchyDepth; ++depth) {
+        const LoadedDex* classDex = nullptr;
+        DexClassDefinition definition;
+        status = findAppClass(current, classDex, definition);
+        if (!status) {
+            if (status.code == core::StatusCode::NotFound) break;
+            return status;
+        }
+        if (definition.superclassDescriptor.empty()) break;
+        current = definition.superclassDescriptor;
+        if (current == target) {
+            out = true;
+            return core::Status::ok();
+        }
+        if (isFrameworkDescriptor(current)) break;
+    }
+    return core::Status::ok();
+}
+
+core::Status AndroidExecutionContext::newArray(const LoadedDex& dex,
+                                              uint32_t typeIndex,
+                                              uint32_t length,
+                                              AndroidObjectHandle& out) {
+    out = 0;
+    if (length > 1'048'576u) {
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "Android array exceeds runtime safety limit");
+    }
+    std::string descriptor;
+    auto status = cachedTypeDescriptor(dex, typeIndex, descriptor);
+    if (!status) return status;
+    if (descriptor.size() < 2 || descriptor.front() != '[')
+        return invalid("Android new-array target is not an array type");
+    status = allocateObject(descriptor, out);
+    if (!status) return status;
+    auto* array = mutableObject(out);
+    if (array == nullptr) return invalid("Android array allocation lost object handle");
+    array->kind = AndroidObjectKind::ObjectArray;
+    array->arrayDescriptor = descriptor;
+    DexValueKind kind = DexValueKind::Int32;
+    const char component = descriptor[1];
+    if (component == 'J' || component == 'D') kind = DexValueKind::Wide64;
+    else if (component == 'L' || component == '[') kind = DexValueKind::ObjectReference;
+    array->arrayElements.assign(length, DexResult{kind, 0});
+    return core::Status::ok();
+}
+
+core::Status AndroidExecutionContext::arrayLength(AndroidObjectHandle arrayHandle,
+                                                   uint32_t& out) const {
+    out = 0;
+    const auto* array = object(arrayHandle);
+    if (array == nullptr || array->kind != AndroidObjectKind::ObjectArray)
+        return invalid("Android array-length receiver is not an array");
+    out = static_cast<uint32_t>(array->arrayElements.size());
+    return core::Status::ok();
+}
+
+core::Status AndroidExecutionContext::readArrayElement(AndroidObjectHandle arrayHandle,
+                                                        uint32_t index,
+                                                        DexResult& out) const {
+    out = {};
+    const auto* array = object(arrayHandle);
+    if (array == nullptr || array->kind != AndroidObjectKind::ObjectArray)
+        return invalid("Android array read receiver is not an array");
+    if (index >= array->arrayElements.size())
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "Android array read would throw ArrayIndexOutOfBoundsException");
+    out = array->arrayElements[index];
+    return core::Status::ok();
+}
+
+core::Status AndroidExecutionContext::writeArrayElement(AndroidObjectHandle arrayHandle,
+                                                         uint32_t index,
+                                                         const DexResult& value) {
+    auto* array = mutableObject(arrayHandle);
+    if (array == nullptr || array->kind != AndroidObjectKind::ObjectArray)
+        return invalid("Android array write receiver is not an array");
+    if (index >= array->arrayElements.size())
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "Android array write would throw ArrayIndexOutOfBoundsException");
+    if (array->arrayElements[index].kind != value.kind)
+        return invalid("Android array write value kind does not match component type");
+    array->arrayElements[index] = value;
+    return core::Status::ok();
+}
+
 core::Status AndroidExecutionContext::cachedStringObject(const LoadedDex& dex,
                                                          uint32_t stringIndex,
                                                          AndroidObjectHandle& out) {
@@ -402,8 +598,90 @@ AndroidObjectInfo* AndroidExecutionContext::mutableObject(AndroidObjectHandle ha
 }
 
 std::string_view AndroidExecutionContext::contentViewText() const noexcept {
-    const auto* content = object(contentViewHandle_);
-    return content == nullptr ? std::string_view{} : std::string_view(content->textValue);
+    if (contentViewHandle_ == 0) return {};
+    std::vector<AndroidObjectHandle> pending{contentViewHandle_};
+    while (!pending.empty()) {
+        const AndroidObjectHandle handle = pending.back();
+        pending.pop_back();
+        const auto* current = object(handle);
+        if (current == nullptr) continue;
+        if (!current->textValue.empty()) return current->textValue;
+        pending.insert(pending.end(), current->children.rbegin(), current->children.rend());
+    }
+    return {};
+}
+
+core::Status AndroidExecutionContext::inflateXmlNode(const AndroidBinaryXmlNode& node,
+                                                     AndroidObjectHandle context,
+                                                     AndroidObjectHandle& out) {
+    out = 0;
+    const std::string descriptor = layoutDescriptor(node.name);
+    if (descriptor.empty()) return invalid("Android layout element has no class descriptor");
+    auto status = allocateObject(descriptor, out);
+    if (!status) return status;
+    auto* info = mutableObject(out);
+    if (info == nullptr) return core::Status::error(core::StatusCode::InternalError,
+                                                    "Android layout allocation lost object handle");
+    if (!isViewKind(info->kind)) info->kind = AndroidObjectKind::View;
+    info->contextHandle = context;
+    for (const auto& attribute : node.attributes) {
+        if (attribute.resourceID == 0x010100d0u || attribute.name == "id") {
+            if (attribute.dataType == 0x01u || attribute.dataType == 0x10u ||
+                attribute.dataType == 0x11u) info->viewID = attribute.data;
+        } else if (attribute.name == "text") {
+            if (attribute.dataType == 0x03u) {
+                info->textValue = attribute.rawValue;
+            } else if (attribute.dataType == 0x01u && resourceTable_ != nullptr) {
+                std::string text;
+                status = resourceTable_->resolveString(attribute.data, text);
+                if (!status) return status;
+                info->textValue = std::move(text);
+            }
+        }
+    }
+    for (const auto& childNode : node.children) {
+        AndroidObjectHandle child = 0;
+        status = inflateXmlNode(childNode, context, child);
+        if (!status) return status;
+        info = mutableObject(out);
+        if (info == nullptr) return core::Status::error(core::StatusCode::InternalError,
+                                                        "Android layout parent was invalidated");
+        info->children.push_back(child);
+    }
+    return core::Status::ok();
+}
+
+core::Status AndroidExecutionContext::inflateLayoutResource(uint32_t resourceID,
+                                                            AndroidObjectHandle context,
+                                                            AndroidObjectHandle& rootOut) {
+    rootOut = 0;
+    if (resourceTable_ == nullptr) {
+        return core::Status::error(core::StatusCode::NotFound,
+                                   "Android application has no resources.arsc");
+    }
+    std::string member;
+    auto status = resourceTable_->resolveFilePath(resourceID, member);
+    if (!status) return status;
+    std::shared_ptr<AndroidBinaryXmlDocument> document;
+    status = AndroidBinaryXmlDocument::loadFromApk(config_.apkPath, member, document);
+    if (!status) return status;
+    if (document == nullptr || document->root() == nullptr) return invalid("Android layout resource has no root element");
+    return inflateXmlNode(*document->root(), context, rootOut);
+}
+
+AndroidObjectHandle AndroidExecutionContext::findViewById(AndroidObjectHandle root,
+                                                           uint32_t viewID) const noexcept {
+    if (root == 0 || viewID == 0) return 0;
+    std::vector<AndroidObjectHandle> pending{root};
+    while (!pending.empty()) {
+        const AndroidObjectHandle handle = pending.back();
+        pending.pop_back();
+        const auto* current = object(handle);
+        if (current == nullptr) continue;
+        if (current->viewID == viewID) return handle;
+        pending.insert(pending.end(), current->children.rbegin(), current->children.rend());
+    }
+    return 0;
 }
 
 const AndroidExecutionContext::LoadedDex* AndroidExecutionContext::dexByName(
@@ -497,6 +775,76 @@ core::Status AndroidExecutionContext::resolveVirtualTarget(
     }
 
     return unsupported("Android virtual dispatch exceeded class hierarchy limit");
+}
+
+core::Status AndroidExecutionContext::formatStringResource(uint32_t resourceID,
+                                                         AndroidObjectHandle arguments,
+                                                         std::string& out) const {
+    out.clear();
+    if (resourceTable_ == nullptr) return invalid("Android resource table is unavailable");
+    std::string format;
+    auto status = resourceTable_->resolveString(resourceID, format);
+    if (!status) return status;
+    if (arguments == 0) {
+        out = std::move(format);
+        return core::Status::ok();
+    }
+    const auto* array = object(arguments);
+    if (array == nullptr || array->kind != AndroidObjectKind::ObjectArray ||
+        array->arrayDescriptor != "[Ljava/lang/Object;") {
+        return invalid("Resources.getString formatting arguments are not Object[]");
+    }
+
+    size_t automaticIndex = 0;
+    for (size_t cursor = 0; cursor < format.size();) {
+        if (format[cursor] != '%') {
+            out.push_back(format[cursor++]);
+            continue;
+        }
+        if (cursor + 1 < format.size() && format[cursor + 1] == '%') {
+            out.push_back('%');
+            cursor += 2;
+            continue;
+        }
+        ++cursor;
+        size_t argumentIndex = automaticIndex;
+        size_t number = 0;
+        const size_t numberStart = cursor;
+        while (cursor < format.size() && format[cursor] >= '0' && format[cursor] <= '9') {
+            number = number * 10u + static_cast<size_t>(format[cursor] - '0');
+            ++cursor;
+        }
+        if (cursor < format.size() && cursor > numberStart && format[cursor] == '$') {
+            if (number == 0) return invalid("Android string format uses argument index zero");
+            argumentIndex = number - 1u;
+            ++cursor;
+        } else if (cursor == numberStart) {
+            ++automaticIndex;
+        } else {
+            return unsupported("Android string format width/flags are not implemented yet");
+        }
+        if (cursor >= format.size()) return invalid("Android string format specifier is truncated");
+        const char conversion = format[cursor++];
+        if (argumentIndex >= array->arrayElements.size())
+            return invalid("Android string format argument index exceeds Object[]");
+        const DexResult& slot = array->arrayElements[argumentIndex];
+        if (slot.kind != DexValueKind::ObjectReference)
+            return invalid("Android string format Object[] contains non-reference slot");
+        const auto* value = object(static_cast<AndroidObjectHandle>(slot.bits));
+        if (conversion == 's') {
+            if (value == nullptr) out.append("null");
+            else if (value->kind == AndroidObjectKind::String) out.append(value->stringValue);
+            else if (value->kind == AndroidObjectKind::Integer) out.append(std::to_string(value->intValue));
+            else return unsupported("Android %s formatting needs Object.toString support for this type");
+        } else if (conversion == 'd') {
+            if (value == nullptr || value->kind != AndroidObjectKind::Integer)
+                return invalid("Android %d formatting requires boxed Integer");
+            out.append(std::to_string(value->intValue));
+        } else {
+            return unsupported(std::string("Android string format conversion is not implemented: %") + conversion);
+        }
+    }
+    return core::Status::ok();
 }
 
 core::Status AndroidExecutionContext::dispatchFramework(
@@ -597,6 +945,71 @@ core::Status AndroidExecutionContext::dispatchFramework(
         return core::Status::ok();
     }
 
+    if (reference.classDescriptor == "Ljava/lang/Integer;" &&
+        reference.name == "valueOf" && reference.prototypeDescriptor == "(I)Ljava/lang/Integer;") {
+        if (request.argumentWords.size() != 1) return invalid("Integer.valueOf requires one int argument");
+        AndroidObjectHandle boxed = 0;
+        auto status = allocateObject("Ljava/lang/Integer;", boxed);
+        if (!status) return status;
+        auto* objectInfo = mutableObject(boxed);
+        if (objectInfo == nullptr) return invalid("Integer.valueOf allocation lost object handle");
+        objectInfo->kind = AndroidObjectKind::Integer;
+        objectInfo->intValue = static_cast<int32_t>(request.argumentWords[0]);
+        result.kind = DexValueKind::ObjectReference;
+        result.bits = boxed;
+        return core::Status::ok();
+    }
+
+    if ((reference.classDescriptor == "Landroid/app/Activity;" ||
+         reference.classDescriptor == "Landroid/content/Context;") &&
+        reference.name == "getString" &&
+        reference.prototypeDescriptor == "(I)Ljava/lang/String;") {
+        if (request.argumentWords.size() != 2)
+            return invalid("Context.getString(int) requires receiver and resource ID");
+        std::string text;
+        auto status = formatStringResource(request.argumentWords[1], 0, text);
+        if (!status) return status;
+        AndroidObjectHandle string = 0;
+        status = internString(std::move(text), string);
+        if (!status) return status;
+        result.kind = DexValueKind::ObjectReference;
+        result.bits = string;
+        return core::Status::ok();
+    }
+
+    if ((reference.classDescriptor == "Landroid/app/Activity;" ||
+         reference.classDescriptor == "Landroid/content/Context;") &&
+        reference.name == "getString" &&
+        reference.prototypeDescriptor == "(I[Ljava/lang/Object;)Ljava/lang/String;") {
+        if (request.argumentWords.size() != 3)
+            return invalid("Context.getString(int,Object[]) requires receiver, resource ID and arguments");
+        std::string text;
+        auto status = formatStringResource(request.argumentWords[1], request.argumentWords[2], text);
+        if (!status) return status;
+        AndroidObjectHandle string = 0;
+        status = internString(std::move(text), string);
+        if (!status) return status;
+        result.kind = DexValueKind::ObjectReference;
+        result.bits = string;
+        return core::Status::ok();
+    }
+
+    if ((reference.classDescriptor == "Landroid/view/View;" ||
+         reference.classDescriptor == "Landroid/widget/TextView;") &&
+        reference.name == "setOnLongClickListener" &&
+        reference.prototypeDescriptor == "(Landroid/view/View$OnLongClickListener;)V") {
+        if (request.argumentWords.size() != 2)
+            return invalid("View.setOnLongClickListener requires receiver and listener");
+        auto* view = mutableObject(request.argumentWords[0]);
+        if (view == nullptr || !isViewKind(view->kind))
+            return invalid("View.setOnLongClickListener receiver is not a View");
+        if (request.argumentWords[1] != 0 && object(request.argumentWords[1]) == nullptr)
+            return invalid("View.setOnLongClickListener listener handle is invalid");
+        view->longClickListenerHandle = request.argumentWords[1];
+        result.kind = DexValueKind::Void;
+        return core::Status::ok();
+    }
+
     if (reference.classDescriptor == "Landroid/widget/TextView;" &&
         reference.name == "setText" &&
         reference.prototypeDescriptor == "(I)V") {
@@ -646,6 +1059,41 @@ core::Status AndroidExecutionContext::dispatchFramework(
 
     if (reference.classDescriptor == "Landroid/app/Activity;" &&
         reference.name == "setContentView" &&
+        reference.prototypeDescriptor == "(I)V") {
+        if (request.argumentWords.size() != 2 || request.argumentWords[0] == 0 ||
+            request.argumentWords[1] == 0) {
+            return invalid("Activity.setContentView(int) requires Activity and layout resource ID");
+        }
+        const auto* activity = object(request.argumentWords[0]);
+        if (activity == nullptr || activity->kind != AndroidObjectKind::Activity) {
+            return invalid("Activity.setContentView(int) receiver is not an Activity");
+        }
+        AndroidObjectHandle root = 0;
+        auto status = inflateLayoutResource(request.argumentWords[1], request.argumentWords[0], root);
+        if (!status) return status;
+        contentViewHandle_ = root;
+        result.kind = DexValueKind::Void;
+        return core::Status::ok();
+    }
+
+    if (reference.name == "findViewById" &&
+        reference.prototypeDescriptor == "(I)Landroid/view/View;" &&
+        request.argumentWords.size() == 2 && request.argumentWords[0] != 0) {
+        const auto* receiver = object(request.argumentWords[0]);
+        if (receiver == nullptr) return invalid("findViewById receiver is invalid");
+        AndroidObjectHandle searchRoot = request.argumentWords[0];
+        if (receiver->kind == AndroidObjectKind::Activity) searchRoot = contentViewHandle_;
+        if (searchRoot != 0 && receiver->kind != AndroidObjectKind::Activity &&
+            !isViewKind(receiver->kind)) {
+            return invalid("findViewById receiver is not Activity or View");
+        }
+        result.kind = DexValueKind::ObjectReference;
+        result.bits = findViewById(searchRoot, request.argumentWords[1]);
+        return core::Status::ok();
+    }
+
+    if (reference.classDescriptor == "Landroid/app/Activity;" &&
+        reference.name == "setContentView" &&
         reference.prototypeDescriptor == "(Landroid/view/View;)V") {
         if (request.argumentWords.size() != 2 || request.argumentWords[0] == 0 ||
             request.argumentWords[1] == 0) {
@@ -659,6 +1107,47 @@ core::Status AndroidExecutionContext::dispatchFramework(
         }
         contentViewHandle_ = request.argumentWords[1];
         result.kind = DexValueKind::Void;
+        return core::Status::ok();
+    }
+
+    if (reference.name == "getContentResolver" &&
+        reference.prototypeDescriptor == "()Landroid/content/ContentResolver;" &&
+        !request.argumentWords.empty() && request.argumentWords[0] != 0) {
+        if (object(request.argumentWords[0]) == nullptr) {
+            return invalid("Context.getContentResolver receiver is invalid");
+        }
+        AndroidObjectHandle resolver = 0;
+        auto status = allocateObject("Landroid/content/ContentResolver;", resolver);
+        if (!status) return status;
+        auto* resolverObject = mutableObject(resolver);
+        if (resolverObject == nullptr) return invalid("ContentResolver allocation lost object handle");
+        resolverObject->contextHandle = request.argumentWords[0];
+        result.kind = DexValueKind::ObjectReference;
+        result.bits = resolver;
+        return core::Status::ok();
+    }
+
+    if (reference.classDescriptor == "Landroid/provider/Settings$Secure;" &&
+        reference.name == "getString" &&
+        reference.prototypeDescriptor ==
+            "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;") {
+        if (request.argumentWords.size() != 2) {
+            return invalid("Settings.Secure.getString requires ContentResolver and name");
+        }
+        const auto* resolver = object(request.argumentWords[0]);
+        const auto* name = object(request.argumentWords[1]);
+        if (resolver == nullptr || resolver->kind != AndroidObjectKind::ContentResolver ||
+            name == nullptr || name->kind != AndroidObjectKind::String) {
+            return invalid("Settings.Secure.getString arguments are invalid");
+        }
+        if (name->stringValue != "android_id") {
+            return unsupported("Settings.Secure key is not implemented: " + name->stringValue);
+        }
+        AndroidObjectHandle value = 0;
+        auto status = internString(config_.profile.androidId, value);
+        if (!status) return status;
+        result.kind = DexValueKind::ObjectReference;
+        result.bits = value;
         return core::Status::ok();
     }
 
