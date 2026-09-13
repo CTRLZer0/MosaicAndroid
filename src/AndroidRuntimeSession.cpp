@@ -17,6 +17,7 @@
 #include <mosaic/android/AndroidBackendOwnership.h>
 #include <mosaic/core/GuestWindowProtocol.h>
 
+#include <algorithm>
 #include <cmath>
 #include <unordered_set>
 #include <utility>
@@ -455,33 +456,45 @@ core::Status AndroidRuntimeSession::flushPresentation() {
 }
 
 core::Status AndroidRuntimeSession::dispatchInput(AndroidRuntimeInputEvent event) {
-    if (state_ == AndroidRuntimeSessionState::Terminated || backend_ == nullptr) {
-        return invalid("Android runtime session is terminated");
+    if (!launcherCreated_ || backend_ == nullptr ||
+        state_ == AndroidRuntimeSessionState::Terminated) {
+        return invalid("Android input requires a live launcher window");
     }
 
+    bool accepted = false;
     const bool routed = backend_->routeWindowInput(
-        event.event, [this, event = std::move(event)](AndroidWindowID windowID,
-                                                      const input::InputEvent& routedEvent) mutable {
+        event.event, [this, &event, &accepted](AndroidWindowID windowID,
+                                               const input::InputEvent& routedEvent) {
+            if (windowID != launcher_.windowID()) return;
             event.windowID = windowID;
             event.event = routedEvent;
             std::lock_guard lock(inputQueue_->mutex);
-            if (inputQueue_->pending.size() >= kMaximumPendingInputEvents) {
-                inputQueue_->pending.pop_front();
+            if (event.event.type == input::EventType::PointerMoved &&
+                !inputQueue_->pending.empty() &&
+                inputQueue_->pending.back().windowID == windowID &&
+                inputQueue_->pending.back().event.type == input::EventType::PointerMoved) {
+                inputQueue_->pending.back() = std::move(event);
+            } else {
+                if (inputQueue_->pending.size() >= kMaximumPendingInputEvents) {
+                    inputQueue_->pending.pop_front();
+                }
+                inputQueue_->pending.push_back(std::move(event));
             }
-            inputQueue_->pending.push_back(std::move(event));
+            accepted = true;
         });
-    if (!routed) {
+    if (!routed || !accepted) {
         return core::Status::error(core::StatusCode::NotFound,
-                                   "Android runtime input has no eligible target window");
+                                   "Android input has no routable launcher window");
     }
     return core::Status::ok();
 }
 
-std::vector<AndroidRuntimeInputEvent> AndroidRuntimeSession::takePendingInputEvents() {
-    std::vector<AndroidRuntimeInputEvent> result;
+std::vector<AndroidRuntimeInputEvent> AndroidRuntimeSession::takePendingInputEvents(size_t maximum) {
     std::lock_guard lock(inputQueue_->mutex);
-    result.reserve(inputQueue_->pending.size());
-    while (!inputQueue_->pending.empty()) {
+    const size_t count = std::min(maximum, inputQueue_->pending.size());
+    std::vector<AndroidRuntimeInputEvent> result;
+    result.reserve(count);
+    for (size_t index = 0; index < count; ++index) {
         result.push_back(std::move(inputQueue_->pending.front()));
         inputQueue_->pending.pop_front();
     }

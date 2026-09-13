@@ -67,6 +67,8 @@ struct AndroidRuntimeSessionConfig {
 struct AndroidRuntimeInputEvent {
     AndroidWindowID windowID = 0;
     input::InputEvent event;
+    double deltaX = 0.0;
+    double deltaY = 0.0;
     uint32_t buttons = 0;
     uint32_t button = 0;
     std::string text;
@@ -103,7 +105,8 @@ public:
                                      uint32_t height,
                                      uint32_t sourceStride);
     core::Status dispatchInput(AndroidRuntimeInputEvent event);
-    std::vector<AndroidRuntimeInputEvent> takePendingInputEvents();
+    std::vector<AndroidRuntimeInputEvent> takePendingInputEvents(
+        size_t maximum = static_cast<size_t>(-1));
 
     AndroidGraphicsSurface* launcherGraphicsSurface() noexcept {
         return state_ != AndroidRuntimeSessionState::Terminated ? launcherGraphics_.get() : nullptr;
