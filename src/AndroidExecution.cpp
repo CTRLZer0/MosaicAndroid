@@ -13,6 +13,7 @@
  * - 2026-08-31: initial app call stack and Activity framework dispatch.
  */
 #include <mosaic/android/AndroidExecution.h>
+#include <mosaic/android/AndroidResources.h>
 
 #include <mosaic/android/AndroidNativeMethodInvoker.h>
 #include <mosaic/android/AndroidPlatformBackend.h>
@@ -469,6 +470,30 @@ core::Status AndroidExecutionContext::dispatchFramework(
         }
         result.kind = DexValueKind::ObjectReference;
         result.bits = holder->relatedHandle;
+        return core::Status::ok();
+    }
+
+    if (reference.classDescriptor == "Landroid/widget/TextView;" &&
+        reference.name == "setText" &&
+        reference.prototypeDescriptor == "(I)V") {
+        if (request.argumentWords.size() != 2) {
+            return invalid("TextView.setText(int) requires receiver and resource ID");
+        }
+        auto* view = mutableObject(request.argumentWords[0]);
+        if (view == nullptr || view->kind != AndroidObjectKind::TextView) {
+            return invalid("TextView.setText(int) receiver is not a TextView");
+        }
+        std::string text;
+        auto status = resolveAndroidFrameworkString(request.argumentWords[1], text);
+        if (!status) {
+            const auto decoded = decodeAndroidResourceID(request.argumentWords[1]);
+            if (decoded.package == 0x7fu) {
+                return unsupported("TextView.setText app resource requires resources.arsc resolution");
+            }
+            return status;
+        }
+        view->textValue = std::move(text);
+        result.kind = DexValueKind::Void;
         return core::Status::ok();
     }
 
