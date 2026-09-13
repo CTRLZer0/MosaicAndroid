@@ -20,6 +20,7 @@
 
 #include <mosaic/core/GuestWindowProtocol.h>
 #include <mosaic/graphics/GraphicsBackendC.h>
+#include <mosaic/vfs/NamespaceView.h>
 
 #include <cmath>
 #include <filesystem>
@@ -157,10 +158,32 @@ core::Status AndroidPlatformBackend::flushWindowPresentation(
 core::Status MosaicAndroidBackend::create(MosaicAndroidBackendConfig config,
                                           MosaicAndroidBackend& out) {
     if (!process::ApplicationContainer::validAppKey(config.packageName)) {
-        return invalid("Android package name cannot be used as a Mosaic container key");
+        return invalid("Android package name is invalid");
     }
-    if (config.storageRoot.empty() || config.packageRoot.empty()) {
-        return invalid("Android backend requires storage and package roots");
+    const std::string containerAppKey = config.appKey.empty() ? config.packageName : config.appKey;
+    if (!process::ApplicationContainer::validAppKey(containerAppKey)) {
+        return invalid("Android Mosaic application identity is invalid");
+    }
+    if (config.packageRoot.empty()) {
+        return invalid("Android backend requires a package root");
+    }
+
+    if (!config.sharedVfsRoot.empty()) {
+        const fs::path shared(config.sharedVfsRoot);
+        if (!shared.is_absolute()) {
+            return invalid("Android shared Mosaic VFS root must be absolute");
+        }
+        config.sharedVfsRoot = normalizedAbsolute(config.sharedVfsRoot);
+        for (std::string_view name : {"Applications", "AppData", "Files", "Shared"}) {
+            auto status = ensurePrivateDirectory(fs::path(config.sharedVfsRoot) / name);
+            if (!status) return status;
+        }
+        if (config.storageRoot.empty()) {
+            config.storageRoot = (fs::path(config.sharedVfsRoot) / "AppData").string();
+        }
+    }
+    if (config.storageRoot.empty()) {
+        return invalid("Android backend requires application storage or a shared Mosaic VFS root");
     }
 
     const fs::path storage(config.storageRoot);
@@ -190,7 +213,7 @@ core::Status MosaicAndroidBackend::create(MosaicAndroidBackendConfig config,
     process::ApplicationContainer container;
     process::ApplicationContainerConfig containerConfig;
     containerConfig.storageRoot = config.storageRoot;
-    containerConfig.appKey = config.packageName;
+    containerConfig.appKey = containerAppKey;
     containerConfig.guestHome = "/data/user/0/" + config.packageName;
     containerConfig.schemaVersion = config.containerSchemaVersion;
     auto status = process::ApplicationContainer::open(std::move(containerConfig), container);
@@ -223,8 +246,40 @@ core::Status MosaicAndroidBackend::create(MosaicAndroidBackendConfig config,
 
     std::vector<std::string> readOnlyRoots;
     std::vector<std::string> executableRoots;
-    readOnlyRoots.reserve(config.systemMounts.size());
+    std::vector<std::string> readWriteRoots;
+    readOnlyRoots.reserve(config.systemMounts.size() + 2);
     executableRoots.reserve(config.systemMounts.size());
+    readWriteRoots.reserve(2);
+
+    if (!config.sharedVfsRoot.empty()) {
+        const fs::path sharedRoot(config.sharedVfsRoot);
+        const fs::path filesRoot = sharedRoot / "Files";
+        const fs::path publicRoot = sharedRoot / "Shared";
+        const auto androidView = vfs::NamespaceView::create(
+            vfs::NamespaceViewKind::Android, config.guestUsername);
+
+        const auto filesGuest = androidView.guestPathForCanonical("/Files");
+        const auto publicGuest = androidView.guestPathForCanonical("/Shared");
+        const auto packageGuest = androidView.guestPathForCanonical(
+            "/Applications/" + config.packageName);
+        if (!filesGuest || !publicGuest || !packageGuest) {
+            return invalid("Android shared VFS namespace could not be constructed");
+        }
+
+        vfs.mount(*filesGuest, filesRoot.string());
+        vfs.mount("/sdcard", filesRoot.string());
+        vfs.mount("/storage/self/primary", filesRoot.string());
+        vfs.mount(*publicGuest, publicRoot.string());
+        vfs.mount(*packageGuest, config.packageRoot);
+
+        if (config.sharedStorageAccess == AndroidSharedStorageAccess::ReadOnly) {
+            readOnlyRoots.push_back(filesRoot.string());
+            readOnlyRoots.push_back(publicRoot.string());
+        } else if (config.sharedStorageAccess == AndroidSharedStorageAccess::ReadWrite) {
+            readWriteRoots.push_back(filesRoot.string());
+            readWriteRoots.push_back(publicRoot.string());
+        }
+    }
     for (auto& mount : config.systemMounts) {
         if (!safeGuestMount(mount.guestPath) || mount.hostPath.empty()) {
             return invalid("Android system mount is invalid");
@@ -246,7 +301,8 @@ core::Status MosaicAndroidBackend::create(MosaicAndroidBackendConfig config,
     process::SandboxPolicy sandbox(config.sandboxMode);
     auto roots = container.sandboxRoots(config.packageRoot,
                                         std::move(readOnlyRoots),
-                                        std::move(executableRoots));
+                                        std::move(executableRoots),
+                                        std::move(readWriteRoots));
     status = sandbox.configure(std::move(roots));
     if (!status) return status;
 

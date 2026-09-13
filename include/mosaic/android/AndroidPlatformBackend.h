@@ -62,8 +62,26 @@ struct AndroidSystemMount {
     bool executable = false;
 };
 
+enum class AndroidSharedStorageAccess : uint8_t {
+    None,
+    ReadOnly,
+    ReadWrite,
+};
+
 struct MosaicAndroidBackendConfig {
+    /// Canonical Mosaic VFS root. When supplied, Android projects the shared
+    /// /Files, /Shared and /Applications storage through Android path names
+    /// instead of creating a parallel filesystem.
+    std::string sharedVfsRoot;
+    std::string guestUsername = "mosaic";
+    AndroidSharedStorageAccess sharedStorageAccess = AndroidSharedStorageAccess::None;
+
+    /// ApplicationContainer storage. Production hosts may leave this empty
+    /// when sharedVfsRoot is set; MosaicAndroid then uses <VFS>/AppData.
     std::string storageRoot;
+    // Stable Mosaic library identity used for persistent ApplicationContainer storage.
+    // packageName remains the Android-visible identity. Empty keeps legacy package-key behavior.
+    std::string appKey;
     std::string packageName;
     std::string packageRoot;
     uint32_t containerSchemaVersion = 1;
