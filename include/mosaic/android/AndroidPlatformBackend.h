@@ -136,7 +136,7 @@ public:
                                                   std::string_view inputKey,
                                                   uint32_t screenWidth,
                                                   uint32_t screenHeight,
-                                                  bool alive) = 0;
+                                                  bool alive);
 
     virtual core::Status publishWindowBGRA(AndroidWindowID windowID,
                                            std::span<const uint8_t> pixels,

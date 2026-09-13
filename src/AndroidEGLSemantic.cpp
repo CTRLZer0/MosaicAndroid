@@ -20,6 +20,7 @@
 #include <mosaic/android/AndroidNativeGraphicsABI.h>
 #include <mosaic/android/AndroidNativeWindowABI.h>
 #include <mosaic/graphics/AngleProvider.h>
+#include <mosaic/graphics/GraphicsBackendC.h>
 
 #include <cstddef>
 #include <cstdint>

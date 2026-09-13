@@ -3,13 +3,15 @@ cmake_minimum_required(VERSION 3.28)
 # MosaicAndroid is intentionally an embeddable module. Mosaic owns the generic
 # runtime substrate and creates the mosaic::* dependency targets before this
 # directory is added.
-project(MosaicAndroid VERSION 0.1.0 LANGUAGES C CXX OBJC OBJCXX)
+project(MosaicAndroid VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(ZLIB REQUIRED)
+# Imported dependencies must remain visible to Mosaic targets that consume the
+# static runtime from parent/sibling directories.
+find_package(ZLIB REQUIRED GLOBAL)
 
 set(_mosaic_android_host_targets
     mosaic::core
@@ -27,8 +29,20 @@ foreach(_target IN LISTS _mosaic_android_host_targets)
 endforeach()
 
 file(GLOB_RECURSE MOSAIC_ANDROID_SOURCES CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.mm")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
+
+# Keep the portable runtime C/C++ only. Apple adapters may opt into Objective-C
+# without forcing non-Apple hosts to provide an Objective-C toolchain.
+if(APPLE)
+    file(GLOB_RECURSE _mosaic_android_apple_sources CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/*.m"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/*.mm")
+    if(_mosaic_android_apple_sources)
+        enable_language(OBJC)
+        enable_language(OBJCXX)
+        list(APPEND MOSAIC_ANDROID_SOURCES ${_mosaic_android_apple_sources})
+    endif()
+endif()
 
 add_library(mosaic_android STATIC ${MOSAIC_ANDROID_SOURCES})
 add_library(mosaic::android ALIAS mosaic_android)

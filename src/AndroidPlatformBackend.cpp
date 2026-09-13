@@ -125,6 +125,35 @@ const char* priorityName(AndroidLogPriority priority) {
 
 }  // namespace
 
+core::Status AndroidPlatformBackend::flushWindowPresentation(
+    AndroidWindowID windowID,
+    std::string_view inputKey,
+    uint32_t screenWidth,
+    uint32_t screenHeight,
+    bool alive) {
+    AndroidWindowSurface surface;
+    surface.windowID = windowID;
+    surface.inputKey.assign(inputKey);
+    surface.screenWidth = screenWidth;
+    surface.screenHeight = screenHeight;
+    surface.alive = alive;
+
+    switch (publishWindowSurface(surface)) {
+        case process::ProcessIOStatus::Accepted:
+            return core::Status::ok();
+        case process::ProcessIOStatus::WouldBlock:
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "Android window presentation is backpressured");
+        case process::ProcessIOStatus::Closed:
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "Android window presentation transport is closed");
+        case process::ProcessIOStatus::Invalid:
+            return invalid("Android window presentation metadata is invalid");
+    }
+    return core::Status::error(core::StatusCode::InternalError,
+                               "unknown Android window presentation status");
+}
+
 core::Status MosaicAndroidBackend::create(MosaicAndroidBackendConfig config,
                                           MosaicAndroidBackend& out) {
     if (!process::ApplicationContainer::validAppKey(config.packageName)) {
