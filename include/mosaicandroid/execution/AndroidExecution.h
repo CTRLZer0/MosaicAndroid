@@ -313,6 +313,16 @@ private:
     core::Status dispatchJavaCollectionSemantics(const DexMethodReference& reference,
                                                  const DexInvokeRequest& request,
                                                  DexResult& result, bool& handled);
+    core::Status dispatchJavaSetSemantics(const DexMethodReference& reference,
+                                          const DexInvokeRequest& request,
+                                          DexResult& result, bool& handled);
+    core::Status dispatchJavaDequeSemantics(const DexMethodReference& reference,
+                                            const DexInvokeRequest& request,
+                                            DexResult& result, bool& handled);
+    core::Status dispatchJavaIteratorSemantics(const DexMethodReference& reference,
+                                               const DexInvokeRequest& request,
+                                               DexResult& result, bool& handled);
+    core::Status refreshJavaMapView(AndroidObjectInfo& view);
     core::Status dispatchJavaConcurrentSemantics(const DexMethodReference& reference,
                                                  const DexInvokeRequest& request,
                                                  DexResult& result, bool& handled);

@@ -1,6 +1,6 @@
 /* MosaicAndroid execution: java.util collection semantics. */
 #include <mosaicandroid/execution/AndroidExecution.h>
-#include "../../core/AndroidExecutionInternal.h"
+#include "../../../core/AndroidExecutionInternal.h"
 
 #include <algorithm>
 
@@ -11,39 +11,18 @@ core::Status AndroidExecutionContext::dispatchJavaCollectionSemantics(
     const DexMethodReference& reference, const DexInvokeRequest& request,
     DexResult& result, bool& handled) {
     handled = false;
+    auto status = dispatchJavaSetSemantics(reference, request, result, handled);
+    if (!status || handled) return status;
+    status = dispatchJavaDequeSemantics(reference, request, result, handled);
+    if (!status || handled) return status;
+    status = dispatchJavaIteratorSemantics(reference, request, result, handled);
+    if (!status || handled) return status;
     if (!(reference.classDescriptor == "Ljava/util/Collections;" ||
           isJavaMapDescriptor(reference.classDescriptor) ||
           isJavaListDescriptor(reference.classDescriptor) ||
-          isJavaSetDescriptor(reference.classDescriptor) ||
-          isJavaDequeDescriptor(reference.classDescriptor) ||
-          isJavaIteratorDescriptor(reference.classDescriptor) ||
           reference.classDescriptor == "Ljava/util/Map$Entry;"))
         return core::Status::ok();
     handled = true;
-
-    auto refreshMapView = [&](AndroidObjectInfo& view) -> core::Status {
-        if (view.relatedHandle == 0 ||
-            (view.stringValue != "map-values" && view.stringValue != "map-keys"))
-            return core::Status::ok();
-        const auto* owner = object(view.relatedHandle);
-        if (owner == nullptr || !isJavaMapDescriptor(owner->classDescriptor))
-            return invalid("java.util.Map view lost backing Map");
-        view.objectList.clear();
-        view.objectList.reserve(owner->objectMap.size());
-        auto append = [&](AndroidObjectHandle key) {
-            if (view.stringValue == "map-keys") view.objectList.push_back(key);
-            else if (auto found = owner->objectMap.find(key); found != owner->objectMap.end())
-                view.objectList.push_back(found->second);
-        };
-        for (const auto key : owner->objectList)
-            if (owner->objectMap.contains(key)) append(key);
-        for (const auto& [key, value] : owner->objectMap) {
-            (void)value;
-            if (std::find(owner->objectList.begin(), owner->objectList.end(), key) == owner->objectList.end())
-                append(key);
-        }
-        return core::Status::ok();
-    };
 
     if (reference.classDescriptor == "Ljava/util/Collections;" && request.argumentWords.empty()) {
         const char* descriptor = nullptr;
@@ -208,7 +187,7 @@ core::Status AndroidExecutionContext::dispatchJavaCollectionSemantics(
             if (view == nullptr) return invalid("Map view allocation lost state");
             view->relatedHandle = mapHandle;
             view->stringValue = keys ? "map-keys" : "map-values";
-            status = refreshMapView(*view);
+            status = refreshJavaMapView(*view);
             if (!status) return status;
             result = {DexValueKind::ObjectReference, viewHandle};
             return core::Status::ok();
@@ -280,7 +259,7 @@ core::Status AndroidExecutionContext::dispatchJavaCollectionSemantics(
     if (isJavaListDescriptor(reference.classDescriptor) && !request.argumentWords.empty()) {
         auto* list = mutableObject(request.argumentWords[0]);
         if (list == nullptr) return invalid("java.util.List receiver is invalid");
-        auto viewStatus = refreshMapView(*list);
+        auto viewStatus = refreshJavaMapView(*list);
         if (!viewStatus) return viewStatus;
         auto validIndex = [&](uint32_t index) { return index < list->objectList.size(); };
         auto validAddIndex = [&](uint32_t index) { return index <= list->objectList.size(); };
@@ -450,7 +429,7 @@ core::Status AndroidExecutionContext::dispatchJavaCollectionSemantics(
                     std::erase(owner->objectList, key);
                     changed = true;
                 }
-                auto status = refreshMapView(*list);
+                auto status = refreshJavaMapView(*list);
                 if (!status) return status;
             } else {
                 const auto before = list->objectList.size();
@@ -484,273 +463,7 @@ core::Status AndroidExecutionContext::dispatchJavaCollectionSemantics(
         }
     }
 
-    if (isJavaSetDescriptor(reference.classDescriptor) && !request.argumentWords.empty()) {
-        auto* set = mutableObject(request.argumentWords[0]);
-        if (set == nullptr) return invalid("java.util.Set receiver is invalid");
-        auto viewStatus = refreshMapView(*set);
-        if (!viewStatus) return viewStatus;
-        if (reference.name == "add" &&
-            reference.prototypeDescriptor == "(Ljava/lang/Object;)Z" &&
-            request.argumentWords.size() == 2) {
-            const auto found = std::find(set->objectList.begin(), set->objectList.end(), request.argumentWords[1]);
-            const bool inserted = found == set->objectList.end();
-            if (inserted) set->objectList.push_back(request.argumentWords[1]);
-            result.kind = DexValueKind::Int32;
-            result.bits = inserted ? 1u : 0u;
-            return core::Status::ok();
-        }
-        if (reference.name == "remove" &&
-            reference.prototypeDescriptor == "(Ljava/lang/Object;)Z" &&
-            request.argumentWords.size() == 2) {
-            const auto found = std::find(set->objectList.begin(), set->objectList.end(), request.argumentWords[1]);
-            const bool removed = found != set->objectList.end();
-            if (removed) set->objectList.erase(found);
-            result.kind = DexValueKind::Int32;
-            result.bits = removed ? 1u : 0u;
-            return core::Status::ok();
-        }
-        if (reference.name == "contains" &&
-            reference.prototypeDescriptor == "(Ljava/lang/Object;)Z" &&
-            request.argumentWords.size() == 2) {
-            result.kind = DexValueKind::Int32;
-            result.bits = std::find(set->objectList.begin(), set->objectList.end(), request.argumentWords[1]) !=
-                          set->objectList.end() ? 1u : 0u;
-            return core::Status::ok();
-        }
-        if (reference.name == "size" && reference.prototypeDescriptor == "()I") {
-            result.kind = DexValueKind::Int32;
-            result.bits = static_cast<uint32_t>(set->objectList.size());
-            return core::Status::ok();
-        }
-        if (reference.name == "isEmpty" && reference.prototypeDescriptor == "()Z") {
-            result.kind = DexValueKind::Int32;
-            result.bits = set->objectList.empty() ? 1u : 0u;
-            return core::Status::ok();
-        }
-        if (reference.name == "clear" && reference.prototypeDescriptor == "()V") {
-            set->objectList.clear();
-            result.kind = DexValueKind::Void;
-            return core::Status::ok();
-        }
-        if (reference.name == "iterator" && reference.prototypeDescriptor == "()Ljava/util/Iterator;") {
-            AndroidObjectHandle iterator = 0;
-            auto status = allocateObject("Ljava/util/Iterator;", iterator);
-            if (!status) return status;
-            auto* state = mutableObject(iterator);
-            state->iteratorOwner = request.argumentWords[0];
-            state->iteratorIndex = 0;
-            state->iteratorLastIndex = -1;
-            result.kind = DexValueKind::ObjectReference;
-            result.bits = iterator;
-            return core::Status::ok();
-        }
-        if (reference.name == "addAll" &&
-            reference.prototypeDescriptor == "(Ljava/util/Collection;)Z" &&
-            request.argumentWords.size() == 2) {
-            const auto* source = object(request.argumentWords[1]);
-            if (source == nullptr) return invalid("java.util.Set.addAll source is invalid");
-            bool changed = false;
-            for (const auto value : source->objectList) {
-                if (std::find(set->objectList.begin(), set->objectList.end(), value) == set->objectList.end()) {
-                    set->objectList.push_back(value);
-                    changed = true;
-                }
-            }
-            result.kind = DexValueKind::Int32;
-            result.bits = changed ? 1u : 0u;
-            return core::Status::ok();
-        }
-    }
-
-    if (isJavaDequeDescriptor(reference.classDescriptor) && !request.argumentWords.empty()) {
-        auto* deque = mutableObject(request.argumentWords[0]);
-        if (deque == nullptr) return invalid("java.util.Deque receiver is invalid");
-        if ((reference.name == "add" || reference.name == "addLast" || reference.name == "offer" ||
-             reference.name == "offerLast") && request.argumentWords.size() == 2 &&
-            (reference.prototypeDescriptor == "(Ljava/lang/Object;)Z" ||
-             reference.prototypeDescriptor == "(Ljava/lang/Object;)V")) {
-            deque->objectList.push_back(request.argumentWords[1]);
-            result.kind = reference.prototypeDescriptor.ends_with("Z") ? DexValueKind::Int32 : DexValueKind::Void;
-            result.bits = result.kind == DexValueKind::Int32 ? 1u : 0u;
-            return core::Status::ok();
-        }
-        if ((reference.name == "addFirst" || reference.name == "offerFirst" || reference.name == "push") &&
-            request.argumentWords.size() == 2 &&
-            (reference.prototypeDescriptor == "(Ljava/lang/Object;)Z" ||
-             reference.prototypeDescriptor == "(Ljava/lang/Object;)V")) {
-            deque->objectList.insert(deque->objectList.begin(), request.argumentWords[1]);
-            result.kind = reference.prototypeDescriptor.ends_with("Z") ? DexValueKind::Int32 : DexValueKind::Void;
-            result.bits = result.kind == DexValueKind::Int32 ? 1u : 0u;
-            return core::Status::ok();
-        }
-        if ((reference.name == "removeFirst" || reference.name == "pop" || reference.name == "poll" ||
-             reference.name == "pollFirst" || reference.name == "getFirst" || reference.name == "peek" ||
-             reference.name == "peekFirst" || reference.name == "element") &&
-            reference.prototypeDescriptor == "()Ljava/lang/Object;") {
-            const bool removing = reference.name == "removeFirst" || reference.name == "pop" ||
-                                  reference.name == "poll" || reference.name == "pollFirst";
-            if (deque->objectList.empty()) {
-                if (reference.name == "poll" || reference.name == "pollFirst" ||
-                    reference.name == "peek" || reference.name == "peekFirst") {
-                    result.kind = DexValueKind::ObjectReference; result.bits = 0; return core::Status::ok();
-                }
-                return invalid("java.util.Deque front access on empty deque");
-            }
-            const auto value = deque->objectList.front();
-            if (removing) deque->objectList.erase(deque->objectList.begin());
-            result.kind = DexValueKind::ObjectReference; result.bits = value;
-            return core::Status::ok();
-        }
-        if ((reference.name == "removeLast" || reference.name == "pollLast" ||
-             reference.name == "getLast" || reference.name == "peekLast") &&
-            reference.prototypeDescriptor == "()Ljava/lang/Object;") {
-            const bool removing = reference.name == "removeLast" || reference.name == "pollLast";
-            if (deque->objectList.empty()) {
-                if (reference.name == "pollLast" || reference.name == "peekLast") {
-                    result.kind = DexValueKind::ObjectReference; result.bits = 0; return core::Status::ok();
-                }
-                return invalid("java.util.Deque back access on empty deque");
-            }
-            const auto value = deque->objectList.back();
-            if (removing) deque->objectList.pop_back();
-            result.kind = DexValueKind::ObjectReference; result.bits = value;
-            return core::Status::ok();
-        }
-        if ((reference.name == "remove" || reference.name == "removeFirstOccurrence" ||
-             reference.name == "removeLastOccurrence") &&
-            reference.prototypeDescriptor == "(Ljava/lang/Object;)Z" && request.argumentWords.size() == 2) {
-            bool removed = false;
-            if (reference.name == "removeLastOccurrence") {
-                auto found = std::find(deque->objectList.rbegin(), deque->objectList.rend(), request.argumentWords[1]);
-                if (found != deque->objectList.rend()) {
-                    deque->objectList.erase(std::next(found).base());
-                    removed = true;
-                }
-            } else {
-                auto found = std::find(deque->objectList.begin(), deque->objectList.end(), request.argumentWords[1]);
-                if (found != deque->objectList.end()) { deque->objectList.erase(found); removed = true; }
-            }
-            result.kind = DexValueKind::Int32; result.bits = removed ? 1u : 0u;
-            return core::Status::ok();
-        }
-        if (reference.name == "contains" && reference.prototypeDescriptor == "(Ljava/lang/Object;)Z" &&
-            request.argumentWords.size() == 2) {
-            result.kind = DexValueKind::Int32;
-            result.bits = std::find(deque->objectList.begin(), deque->objectList.end(), request.argumentWords[1]) !=
-                          deque->objectList.end() ? 1u : 0u;
-            return core::Status::ok();
-        }
-        if (reference.name == "size" && reference.prototypeDescriptor == "()I") {
-            result.kind = DexValueKind::Int32; result.bits = static_cast<uint32_t>(deque->objectList.size());
-            return core::Status::ok();
-        }
-        if (reference.name == "isEmpty" && reference.prototypeDescriptor == "()Z") {
-            result.kind = DexValueKind::Int32; result.bits = deque->objectList.empty() ? 1u : 0u;
-            return core::Status::ok();
-        }
-        if (reference.name == "clear" && reference.prototypeDescriptor == "()V") {
-            deque->objectList.clear(); result.kind = DexValueKind::Void; return core::Status::ok();
-        }
-        if ((reference.name == "iterator" || reference.name == "descendingIterator") &&
-            reference.prototypeDescriptor == "()Ljava/util/Iterator;") {
-            AndroidObjectHandle iterator = 0;
-            auto status = allocateObject("Ljava/util/Iterator;", iterator);
-            if (!status) return status;
-            auto* state = mutableObject(iterator);
-            state->iteratorOwner = request.argumentWords[0];
-            state->iteratorReverse = reference.name == "descendingIterator";
-            state->iteratorIndex = state->iteratorReverse ? static_cast<uint32_t>(deque->objectList.size()) : 0u;
-            state->iteratorLastIndex = -1;
-            result.kind = DexValueKind::ObjectReference; result.bits = iterator;
-            return core::Status::ok();
-        }
-    }
-
-    if (isJavaIteratorDescriptor(reference.classDescriptor) && !request.argumentWords.empty()) {
-        auto* iterator = mutableObject(request.argumentWords[0]);
-        if (iterator == nullptr || iterator->iteratorOwner == 0)
-            return invalid("java.util.Iterator receiver is invalid");
-        auto* list = mutableObject(iterator->iteratorOwner);
-        if (list == nullptr) return invalid("java.util.Iterator owner is invalid");
-
-        if (reference.name == "hasNext" && reference.prototypeDescriptor == "()Z") {
-            result.kind = DexValueKind::Int32;
-            result.bits = iterator->iteratorReverse
-                ? (iterator->iteratorIndex > 0 ? 1u : 0u)
-                : (iterator->iteratorIndex < list->objectList.size() ? 1u : 0u);
-            return core::Status::ok();
-        }
-        if (reference.name == "next" && reference.prototypeDescriptor == "()Ljava/lang/Object;") {
-            uint32_t index = 0;
-            if (iterator->iteratorReverse) {
-                if (iterator->iteratorIndex == 0) return invalid("java.util.Iterator.next reached end of collection");
-                index = --iterator->iteratorIndex;
-            } else {
-                if (iterator->iteratorIndex >= list->objectList.size())
-                    return invalid("java.util.Iterator.next reached end of collection");
-                index = iterator->iteratorIndex++;
-            }
-            iterator->iteratorLastIndex = static_cast<int32_t>(index);
-            result.kind = DexValueKind::ObjectReference;
-            result.bits = list->objectList[index];
-            return core::Status::ok();
-        }
-        if (reference.name == "remove" && reference.prototypeDescriptor == "()V") {
-            if (iterator->iteratorLastIndex < 0 ||
-                static_cast<size_t>(iterator->iteratorLastIndex) >= list->objectList.size())
-                return invalid("java.util.Iterator.remove has no current element");
-            const uint32_t index = static_cast<uint32_t>(iterator->iteratorLastIndex);
-            list->objectList.erase(list->objectList.begin() + static_cast<std::ptrdiff_t>(index));
-            iterator->iteratorIndex = index;
-            iterator->iteratorLastIndex = -1;
-            result.kind = DexValueKind::Void;
-            return core::Status::ok();
-        }
-        if (reference.name == "hasPrevious" && reference.prototypeDescriptor == "()Z") {
-            result.kind = DexValueKind::Int32;
-            result.bits = iterator->iteratorIndex != 0 ? 1u : 0u;
-            return core::Status::ok();
-        }
-        if (reference.name == "previous" && reference.prototypeDescriptor == "()Ljava/lang/Object;") {
-            if (iterator->iteratorIndex == 0) return invalid("java.util.ListIterator.previous reached start of collection");
-            const uint32_t index = --iterator->iteratorIndex;
-            iterator->iteratorLastIndex = static_cast<int32_t>(index);
-            result.kind = DexValueKind::ObjectReference;
-            result.bits = list->objectList[index];
-            return core::Status::ok();
-        }
-        if (reference.name == "nextIndex" && reference.prototypeDescriptor == "()I") {
-            result.kind = DexValueKind::Int32;
-            result.bits = iterator->iteratorIndex;
-            return core::Status::ok();
-        }
-        if (reference.name == "previousIndex" && reference.prototypeDescriptor == "()I") {
-            result.kind = DexValueKind::Int32;
-            result.bits = static_cast<uint32_t>(static_cast<int32_t>(iterator->iteratorIndex) - 1);
-            return core::Status::ok();
-        }
-        if (reference.name == "add" && reference.prototypeDescriptor == "(Ljava/lang/Object;)V" &&
-            request.argumentWords.size() == 2) {
-            list->objectList.insert(list->objectList.begin() + static_cast<std::ptrdiff_t>(iterator->iteratorIndex),
-                                    request.argumentWords[1]);
-            ++iterator->iteratorIndex;
-            iterator->iteratorLastIndex = -1;
-            result.kind = DexValueKind::Void;
-            return core::Status::ok();
-        }
-        if (reference.name == "set" && reference.prototypeDescriptor == "(Ljava/lang/Object;)V" &&
-            request.argumentWords.size() == 2) {
-            if (iterator->iteratorLastIndex < 0 ||
-                static_cast<size_t>(iterator->iteratorLastIndex) >= list->objectList.size())
-                return invalid("java.util.ListIterator.set has no current element");
-            list->objectList[static_cast<size_t>(iterator->iteratorLastIndex)] = request.argumentWords[1];
-            result.kind = DexValueKind::Void;
-            return core::Status::ok();
-        }
-    }
-
-
-    handled = false;
+                handled = false;
     return core::Status::ok();
 }
 
