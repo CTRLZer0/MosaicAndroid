@@ -31,6 +31,35 @@ endforeach()
 file(GLOB_RECURSE MOSAIC_ANDROID_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
 
+# Compatibility source generation is owned by MosaicToolchain. Generated
+# Android framework semantics are build artifacts, never tracked duplicate
+# source. Standalone MosaicAndroid builds remain valid without the Toolchain.
+set(_mosaic_android_codegen_enabled OFF)
+if(DEFINED MOSAIC_TOOLCHAIN_SOURCE_DIR)
+    set(_mosaic_android_codegen_script
+        "${MOSAIC_TOOLCHAIN_SOURCE_DIR}/tools/shimgen/android_codegen.py")
+    set(_mosaic_android_codegen_spec
+        "${CMAKE_CURRENT_SOURCE_DIR}/codegen/android-framework.json")
+    if(EXISTS "${_mosaic_android_codegen_script}" AND EXISTS "${_mosaic_android_codegen_spec}")
+        find_package(Python3 COMPONENTS Interpreter REQUIRED)
+        set(_mosaic_android_codegen_dir "${CMAKE_CURRENT_BINARY_DIR}/generated/codegen")
+        set(_mosaic_android_codegen_source
+            "${_mosaic_android_codegen_dir}/AndroidFramework.generated.cpp")
+        add_custom_command(
+            OUTPUT "${_mosaic_android_codegen_source}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${_mosaic_android_codegen_dir}"
+            COMMAND "${Python3_EXECUTABLE}" "${_mosaic_android_codegen_script}"
+                    --spec "${_mosaic_android_codegen_spec}"
+                    --output "${_mosaic_android_codegen_source}"
+            DEPENDS "${_mosaic_android_codegen_script}" "${_mosaic_android_codegen_spec}"
+            COMMENT "Generating Android framework compatibility sources"
+            VERBATIM)
+        set_source_files_properties("${_mosaic_android_codegen_source}" PROPERTIES GENERATED TRUE)
+        list(APPEND MOSAIC_ANDROID_SOURCES "${_mosaic_android_codegen_source}")
+        set(_mosaic_android_codegen_enabled ON)
+    endif()
+endif()
+
 # Canonical public API lives under include/mosaicandroid/. During the migration
 # from the historical flat <mosaic/android/Foo.h> layout, generate compatibility
 # forwarders into the build tree instead of tracking duplicate headers in Git.
@@ -77,9 +106,12 @@ endif()
 add_library(mosaic_android STATIC ${MOSAIC_ANDROID_SOURCES})
 add_library(mosaic::android ALIAS mosaic_android)
 
-target_include_directories(mosaic_android PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-    $<$<BOOL:${MOSAIC_ANDROID_ENABLE_LEGACY_INCLUDES}>:$<BUILD_INTERFACE:${_mosaic_android_generated_include_dir}>>)
+target_include_directories(mosaic_android
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<$<BOOL:${MOSAIC_ANDROID_ENABLE_LEGACY_INCLUDES}>:$<BUILD_INTERFACE:${_mosaic_android_generated_include_dir}>>
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 target_link_libraries(mosaic_android
     PUBLIC
@@ -94,6 +126,10 @@ target_link_libraries(mosaic_android
 if(TARGET Mosaic::DependencyEngine)
     target_link_libraries(mosaic_android PRIVATE Mosaic::DependencyEngine)
     target_compile_definitions(mosaic_android PRIVATE MOSAIC_ANDROID_HAS_DEPENDENCY_ENGINE=1)
+endif()
+
+if(_mosaic_android_codegen_enabled)
+    target_compile_definitions(mosaic_android PRIVATE MOSAIC_ANDROID_HAS_GENERATED_FRAMEWORK=1)
 endif()
 
 if(COMMAND mosaic_enable_warnings)

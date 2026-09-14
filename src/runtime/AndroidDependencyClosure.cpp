@@ -22,8 +22,11 @@ bool sameSet(std::vector<T> lhs, std::vector<T> rhs) {
 
 }  // namespace
 
-core::Status reconcileDependencyClosure(const std::filesystem::path& apkPath,
-                                        AndroidLaunchDescriptor& launch) {
+core::Status reconcileDependencyClosure(
+    const std::filesystem::path& apkPath,
+    AndroidLaunchDescriptor& launch,
+    std::unordered_map<std::string, std::string>& dexClassProviders) {
+    dexClassProviders.clear();
 #if !defined(MOSAIC_ANDROID_HAS_DEPENDENCY_ENGINE)
     (void)apkPath;
     (void)launch;
@@ -56,6 +59,14 @@ core::Status reconcileDependencyClosure(const std::filesystem::path& apkPath,
         if (image.target.platform != md::Platform::Android) continue;
         if (image.target.format == md::BinaryFormat::DEX) {
             dexEntries.push_back(image.identity);
+            for (const auto& exported : image.exports) {
+                const auto [it, inserted] = dexClassProviders.emplace(exported.name, image.identity);
+                if (!inserted && it->second != image.identity) {
+                    return core::Status::error(core::StatusCode::IntegrityFailure,
+                        "Dependency Engine found duplicate DEX class provider for '" +
+                        exported.name + "'");
+                }
+            }
         } else if (image.target.format == md::BinaryFormat::ELF &&
                    image.target.architecture == md::Architecture::Arm64) {
             arm64Libraries.push_back(image.identity);

@@ -213,6 +213,11 @@ core::Status AndroidExecutionContext::dispatchConstructorSemantics(
             result.kind = DexValueKind::Void;
             return core::Status::ok();
         }
+        if (reference.classDescriptor == "Landroid/view/View$AccessibilityDelegate;" &&
+            reference.prototypeDescriptor == "()V") {
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
         if (reference.classDescriptor == "Ljava/lang/Object;" ||
             reference.classDescriptor == "Landroid/content/ContextWrapper;" ||
             reference.classDescriptor == "Landroid/view/ContextThemeWrapper;" ||

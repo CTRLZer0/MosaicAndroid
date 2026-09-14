@@ -1,10 +1,12 @@
 #include <mosaicandroid/resources/AndroidResourceTable.h>
+#include "AndroidExecutionResourceValue.h"
 #include "../core/AndroidExecutionInternal.h"
 
 #include <bit>
 
 namespace mosaic::android {
 using namespace execution_detail;
+using namespace resource_detail;
 
 namespace {
 constexpr uint8_t kTypeIntColorArgb8 = 0x1c;
@@ -216,6 +218,40 @@ core::Status AndroidExecutionContext::dispatchAndroidResourceSemantics(
                                          request.argumentWords[3] != 0);
         if (!status) return status;
         result.kind = DexValueKind::Void;
+        return core::Status::ok();
+    }
+
+    if ((reference.name == "getDimensionPixelSize" ||
+         reference.name == "getDimensionPixelOffset") &&
+        reference.prototypeDescriptor == "(I)I" && request.argumentWords.size() == 2) {
+        handled = true;
+        if (resourceTable_ == nullptr)
+            return core::Status::error(core::StatusCode::NotFound,
+                                       "Resources dimension lookup has no resource table");
+        AndroidResourceValue value;
+        auto status = resourceTable_->resolveValue(request.argumentWords[1], value);
+        if (!status) return status;
+        if (value.dataType != kTypeDimension)
+            return invalid("Resources dimension accessor requires TYPE_DIMENSION");
+        const int32_t pixels = reference.name == "getDimensionPixelOffset"
+            ? dimensionPixelOffset(value.data, config_.profile)
+            : dimensionPixelSize(value.data, config_.profile);
+        result = {DexValueKind::Int32, static_cast<uint32_t>(pixels)};
+        return core::Status::ok();
+    }
+    if (reference.name == "getDimension" &&
+        reference.prototypeDescriptor == "(I)F" && request.argumentWords.size() == 2) {
+        handled = true;
+        if (resourceTable_ == nullptr)
+            return core::Status::error(core::StatusCode::NotFound,
+                                       "Resources.getDimension has no resource table");
+        AndroidResourceValue value;
+        auto status = resourceTable_->resolveValue(request.argumentWords[1], value);
+        if (!status) return status;
+        if (value.dataType != kTypeDimension)
+            return invalid("Resources.getDimension requires TYPE_DIMENSION");
+        result = {DexValueKind::Int32,
+                  std::bit_cast<uint32_t>(applyDimension(value.data, config_.profile))};
         return core::Status::ok();
     }
 

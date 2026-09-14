@@ -31,6 +31,20 @@ core::Status AndroidExecutionContext::dispatchFramework(
     }
 
 
+#if defined(MOSAIC_ANDROID_HAS_GENERATED_FRAMEWORK)
+    {
+        bool handled = false;
+        auto status = dispatchGeneratedAndroidFrameworkSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+#endif
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidAnimationSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
     {
         bool handled = false;
         auto status = dispatchAndroidAppSemantics(reference, request, result, handled);
@@ -58,6 +72,30 @@ core::Status AndroidExecutionContext::dispatchFramework(
     {
         bool handled = false;
         auto status = dispatchAndroidBlendSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidMatrixSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidPathSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidRegionSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidDrawableCoreSemantics(reference, request, result, handled);
         if (!status || handled) return status;
     }
 
@@ -123,6 +161,12 @@ core::Status AndroidExecutionContext::dispatchFramework(
 
     {
         bool handled = false;
+        auto status = dispatchJavaThreadLocalSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
         auto status = dispatchKotlinSemantics(reference, request, result, handled);
         if (!status || handled) return status;
     }
@@ -153,7 +197,37 @@ core::Status AndroidExecutionContext::dispatchFramework(
 
     {
         bool handled = false;
+        auto status = dispatchAndroidColorStateListSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
         auto status = dispatchAndroidResourceSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidLayoutParamsSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidAccessibilitySemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidViewConfigurationSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidWidgetSemantics(reference, request, result, handled);
         if (!status || handled) return status;
     }
 

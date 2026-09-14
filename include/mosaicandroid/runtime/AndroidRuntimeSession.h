@@ -24,6 +24,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <mosaicandroid/runtime/AndroidActivityWindow.h>
@@ -46,6 +47,7 @@ struct AndroidPreparedPackage {
     AndroidLaunchDescriptor launch;
     std::vector<AndroidPreparedDex> dexFiles;
     std::vector<AndroidPreparedNativeLibrary> nativeLibraries;
+    std::unordered_map<std::string, std::string> dexClassProviders;
     std::string launcherClassDescriptor;
     DexApkClassDefinition launcherClass;
     std::optional<DexApkMethodDefinition> launcherOnCreate;

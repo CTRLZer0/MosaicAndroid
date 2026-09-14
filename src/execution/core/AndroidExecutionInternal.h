@@ -91,6 +91,7 @@ inline bool isJavaListDescriptor(std::string_view descriptor) noexcept {
            descriptor == "Ljava/util/ArrayList;" ||
            descriptor == "Ljava/util/LinkedList;" ||
            descriptor == "Ljava/util/Vector;" ||
+           descriptor == "Ljava/util/Collections$UnmodifiableList;" ||
            descriptor == "Ljava/util/concurrent/CopyOnWriteArrayList;";
 }
 

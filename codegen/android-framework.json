@@ -1,0 +1,450 @@
+{
+  "schemaVersion": 1,
+  "methods": [
+    {
+      "class": "Landroid/view/animation/LinearInterpolator;",
+      "name": "<init>",
+      "prototype": "()V",
+      "recipe": "constructor"
+    },
+    {
+      "class": "Landroid/view/animation/LinearInterpolator;",
+      "name": "getInterpolation",
+      "prototype": "(F)F",
+      "recipe": "interpolator",
+      "kind": "linear"
+    },
+    {
+      "class": "Landroid/view/animation/DecelerateInterpolator;",
+      "name": "<init>",
+      "prototype": "()V",
+      "recipe": "constructor"
+    },
+    {
+      "class": "Landroid/view/animation/DecelerateInterpolator;",
+      "name": "<init>",
+      "prototype": "(F)V",
+      "recipe": "float-field-constructor",
+      "field": "factor",
+      "default": 1.0
+    },
+    {
+      "class": "Landroid/view/animation/DecelerateInterpolator;",
+      "name": "getInterpolation",
+      "prototype": "(F)F",
+      "recipe": "interpolator",
+      "kind": "decelerate",
+      "factorField": "factor",
+      "defaultFactor": 1.0
+    },
+    {
+      "class": "Landroid/view/animation/AccelerateInterpolator;",
+      "name": "<init>",
+      "prototype": "()V",
+      "recipe": "constructor"
+    },
+    {
+      "class": "Landroid/view/animation/AccelerateInterpolator;",
+      "name": "<init>",
+      "prototype": "(F)V",
+      "recipe": "float-field-constructor",
+      "field": "factor",
+      "default": 1.0
+    },
+    {
+      "class": "Landroid/view/animation/AccelerateInterpolator;",
+      "name": "getInterpolation",
+      "prototype": "(F)F",
+      "recipe": "interpolator",
+      "kind": "accelerate",
+      "factorField": "factor",
+      "defaultFactor": 1.0
+    },
+    {
+      "class": "Landroid/view/animation/AccelerateDecelerateInterpolator;",
+      "name": "<init>",
+      "prototype": "()V",
+      "recipe": "constructor"
+    },
+    {
+      "class": "Landroid/view/animation/AccelerateDecelerateInterpolator;",
+      "name": "getInterpolation",
+      "prototype": "(F)F",
+      "recipe": "interpolator",
+      "kind": "accelerate-decelerate"
+    },
+    {
+      "class": "Landroid/widget/Scroller;",
+      "name": "<init>",
+      "prototype": "(Landroid/content/Context;)V",
+      "recipe": "constructor",
+      "argumentWords": 2
+    },
+    {
+      "class": "Landroid/widget/Scroller;",
+      "name": "<init>",
+      "prototype": "(Landroid/content/Context;Landroid/view/animation/Interpolator;)V",
+      "recipe": "constructor",
+      "argumentWords": 3
+    },
+    {
+      "class": "Landroid/animation/AnimatorListenerAdapter;",
+      "name": "<init>",
+      "prototype": "()V",
+      "recipe": "constructor"
+    },
+    {
+      "class": "Landroid/animation/AnimatorListenerAdapter;",
+      "name": "onAnimationStart",
+      "prototype": "(Landroid/animation/Animator;)V",
+      "recipe": "void-noop",
+      "argumentWords": 2
+    },
+    {
+      "class": "Landroid/animation/AnimatorListenerAdapter;",
+      "name": "onAnimationEnd",
+      "prototype": "(Landroid/animation/Animator;)V",
+      "recipe": "void-noop",
+      "argumentWords": 2
+    },
+    {
+      "class": "Landroid/animation/AnimatorListenerAdapter;",
+      "name": "onAnimationCancel",
+      "prototype": "(Landroid/animation/Animator;)V",
+      "recipe": "void-noop",
+      "argumentWords": 2
+    },
+    {
+      "class": "Landroid/animation/AnimatorListenerAdapter;",
+      "name": "onAnimationRepeat",
+      "prototype": "(Landroid/animation/Animator;)V",
+      "recipe": "void-noop",
+      "argumentWords": 2
+    },
+    {
+      "class": "Landroid/animation/AnimatorListenerAdapter;",
+      "name": "onAnimationPause",
+      "prototype": "(Landroid/animation/Animator;)V",
+      "recipe": "void-noop",
+      "argumentWords": 2
+    },
+    {
+      "class": "Landroid/animation/AnimatorListenerAdapter;",
+      "name": "onAnimationResume",
+      "prototype": "(Landroid/animation/Animator;)V",
+      "recipe": "void-noop",
+      "argumentWords": 2
+    },
+    {
+      "class": "Landroid/animation/ValueAnimator;",
+      "name": "<init>",
+      "prototype": "()V",
+      "recipe": "constructor"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "getRotation",
+      "prototype": "()F",
+      "recipe": "property-get",
+      "kind": "float",
+      "field": "rotation",
+      "default": 0.0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setRotation",
+      "prototype": "(F)V",
+      "recipe": "property-set",
+      "kind": "float",
+      "field": "rotation"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "getRotationX",
+      "prototype": "()F",
+      "recipe": "property-get",
+      "kind": "float",
+      "field": "rotationX",
+      "default": 0.0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setRotationX",
+      "prototype": "(F)V",
+      "recipe": "property-set",
+      "kind": "float",
+      "field": "rotationX"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "getRotationY",
+      "prototype": "()F",
+      "recipe": "property-get",
+      "kind": "float",
+      "field": "rotationY",
+      "default": 0.0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setRotationY",
+      "prototype": "(F)V",
+      "recipe": "property-set",
+      "kind": "float",
+      "field": "rotationY"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "getScaleX",
+      "prototype": "()F",
+      "recipe": "property-get",
+      "kind": "float",
+      "field": "scaleX",
+      "default": 1.0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setScaleX",
+      "prototype": "(F)V",
+      "recipe": "property-set",
+      "kind": "float",
+      "field": "scaleX"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "getScaleY",
+      "prototype": "()F",
+      "recipe": "property-get",
+      "kind": "float",
+      "field": "scaleY",
+      "default": 1.0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setScaleY",
+      "prototype": "(F)V",
+      "recipe": "property-set",
+      "kind": "float",
+      "field": "scaleY"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "getTranslationX",
+      "prototype": "()F",
+      "recipe": "property-get",
+      "kind": "float",
+      "field": "translationX",
+      "default": 0.0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setTranslationX",
+      "prototype": "(F)V",
+      "recipe": "property-set",
+      "kind": "float",
+      "field": "translationX"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "getTranslationY",
+      "prototype": "()F",
+      "recipe": "property-get",
+      "kind": "float",
+      "field": "translationY",
+      "default": 0.0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setTranslationY",
+      "prototype": "(F)V",
+      "recipe": "property-set",
+      "kind": "float",
+      "field": "translationY"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "getTranslationZ",
+      "prototype": "()F",
+      "recipe": "property-get",
+      "kind": "float",
+      "field": "translationZ",
+      "default": 0.0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setTranslationZ",
+      "prototype": "(F)V",
+      "recipe": "property-set",
+      "kind": "float",
+      "field": "translationZ"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "getAlpha",
+      "prototype": "()F",
+      "recipe": "property-get",
+      "kind": "float",
+      "field": "alpha",
+      "default": 1.0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setAlpha",
+      "prototype": "(F)V",
+      "recipe": "property-set",
+      "kind": "float",
+      "field": "alpha"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "getElevation",
+      "prototype": "()F",
+      "recipe": "property-get",
+      "kind": "float",
+      "field": "elevation",
+      "default": 0.0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setElevation",
+      "prototype": "(F)V",
+      "recipe": "property-set",
+      "kind": "float",
+      "field": "elevation"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "isEnabled",
+      "prototype": "()Z",
+      "recipe": "property-get",
+      "kind": "bool",
+      "field": "enabled",
+      "default": 1
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setEnabled",
+      "prototype": "(Z)V",
+      "recipe": "property-set",
+      "kind": "bool",
+      "field": "enabled"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "isClickable",
+      "prototype": "()Z",
+      "recipe": "property-get",
+      "kind": "bool",
+      "field": "clickable",
+      "default": 0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setClickable",
+      "prototype": "(Z)V",
+      "recipe": "property-set",
+      "kind": "bool",
+      "field": "clickable"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "isLongClickable",
+      "prototype": "()Z",
+      "recipe": "property-get",
+      "kind": "bool",
+      "field": "longClickable",
+      "default": 0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setLongClickable",
+      "prototype": "(Z)V",
+      "recipe": "property-set",
+      "kind": "bool",
+      "field": "longClickable"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "isSelected",
+      "prototype": "()Z",
+      "recipe": "property-get",
+      "kind": "bool",
+      "field": "selected",
+      "default": 0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setSelected",
+      "prototype": "(Z)V",
+      "recipe": "property-set",
+      "kind": "bool",
+      "field": "selected"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "isActivated",
+      "prototype": "()Z",
+      "recipe": "property-get",
+      "kind": "bool",
+      "field": "activated",
+      "default": 0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setActivated",
+      "prototype": "(Z)V",
+      "recipe": "property-set",
+      "kind": "bool",
+      "field": "activated"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "isPressed",
+      "prototype": "()Z",
+      "recipe": "property-get",
+      "kind": "bool",
+      "field": "pressed",
+      "default": 0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setPressed",
+      "prototype": "(Z)V",
+      "recipe": "property-set",
+      "kind": "bool",
+      "field": "pressed"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "isSoundEffectsEnabled",
+      "prototype": "()Z",
+      "recipe": "property-get",
+      "kind": "bool",
+      "field": "soundEffectsEnabled",
+      "default": 1
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setSoundEffectsEnabled",
+      "prototype": "(Z)V",
+      "recipe": "property-set",
+      "kind": "bool",
+      "field": "soundEffectsEnabled"
+    },
+    {
+      "class": "Landroid/widget/ImageView;",
+      "name": "getDrawable",
+      "prototype": "()Landroid/graphics/drawable/Drawable;",
+      "recipe": "property-get",
+      "kind": "object",
+      "field": "drawable"
+    },
+    {
+      "class": "Landroid/widget/ImageView;",
+      "name": "setImageDrawable",
+      "prototype": "(Landroid/graphics/drawable/Drawable;)V",
+      "recipe": "property-set",
+      "kind": "object",
+      "field": "drawable"
+    }
+  ]
+}

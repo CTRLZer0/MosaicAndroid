@@ -64,7 +64,19 @@ core::Status resolveLauncherLifecycle(const std::filesystem::path& apkPath,
                                         prepared.launcherClassDescriptor);
     if (!status) return status;
 
-    status = findDexClassDefinitionFromApk(apkPath, prepared.launch.dexEntries,
+    auto entriesForClass = [&](std::string_view descriptor) {
+        std::vector<std::string> entries;
+        if (const auto found = prepared.dexClassProviders.find(std::string(descriptor));
+            found != prepared.dexClassProviders.end()) {
+            entries.push_back(found->second);
+        } else {
+            entries = prepared.launch.dexEntries;
+        }
+        return entries;
+    };
+
+    auto launcherEntries = entriesForClass(prepared.launcherClassDescriptor);
+    status = findDexClassDefinitionFromApk(apkPath, launcherEntries,
                                            prepared.launcherClassDescriptor,
                                            prepared.launcherClass);
     if (!status) {
@@ -83,7 +95,8 @@ core::Status resolveLauncherLifecycle(const std::filesystem::path& apkPath,
         }
 
         DexApkMethodDefinition method;
-        status = findDexDefinedMethodFromApk(apkPath, prepared.launch.dexEntries,
+        auto methodEntries = entriesForClass(current.definition.descriptor);
+        status = findDexDefinedMethodFromApk(apkPath, methodEntries,
                                              current.definition.descriptor,
                                              "onCreate", kActivityOnCreatePrototype,
                                              method);
@@ -97,7 +110,8 @@ core::Status resolveLauncherLifecycle(const std::filesystem::path& apkPath,
         if (superclass.empty()) return core::Status::ok();
 
         DexApkClassDefinition parent;
-        status = findDexClassDefinitionFromApk(apkPath, prepared.launch.dexEntries,
+        auto parentEntries = entriesForClass(superclass);
+        status = findDexClassDefinitionFromApk(apkPath, parentEntries,
                                                superclass, parent);
         if (!status) {
             if (status.code == core::StatusCode::NotFound) return core::Status::ok();
@@ -120,7 +134,7 @@ core::Status prepareAndroidRuntimePackage(const std::filesystem::path& apkPath,
     auto status = buildAndroidLaunchDescriptor(apkPath, prepared.launch);
     if (!status) return status;
 
-    status = reconcileDependencyClosure(apkPath, prepared.launch);
+    status = reconcileDependencyClosure(apkPath, prepared.launch, prepared.dexClassProviders);
     if (!status) return status;
 
     prepared.dexFiles.reserve(prepared.launch.dexEntries.size());
@@ -277,6 +291,7 @@ core::Status AndroidRuntimeSession::create(AndroidPreparedPackage package,
         executionConfig.activityConfigChanges = package.launch.activityConfigChanges;
         executionConfig.themeResource = package.launch.themeResource;
         executionConfig.dexEntries = package.launch.dexEntries;
+        executionConfig.dexClassProviders = package.dexClassProviders;
         status = AndroidExecutionContext::create(std::move(executionConfig),
                                                  backend.get(), execution);
         if (!status) return status;

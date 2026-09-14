@@ -1,5 +1,7 @@
 #include "DexInterpreterInternal.h"
 
+#include <bit>
+#include <cmath>
 #include <limits>
 
 namespace mosaic::android {
@@ -167,6 +169,51 @@ core::Status applyLongBinaryOperation(uint8_t opcode,
             return core::Status::error(core::StatusCode::InternalError,
                                        "DEX long binary helper received an unrelated opcode");
     }
+}
+
+
+core::Status applyFloatBinaryOperation(uint8_t opcode,
+                                       uint32_t lhsBits,
+                                       uint32_t rhsBits,
+                                       uint32_t& value) {
+    const uint8_t normalized = opcode >= 0xc6u && opcode <= 0xcau
+        ? static_cast<uint8_t>(opcode - 0x20u) : opcode;
+    const float lhs = std::bit_cast<float>(lhsBits);
+    const float rhs = std::bit_cast<float>(rhsBits);
+    float result = 0.0f;
+    switch (normalized) {
+        case 0xa6: result = lhs + rhs; break;
+        case 0xa7: result = lhs - rhs; break;
+        case 0xa8: result = lhs * rhs; break;
+        case 0xa9: result = lhs / rhs; break;
+        case 0xaa: result = std::fmod(lhs, rhs); break;
+        default: return core::Status::error(core::StatusCode::InternalError,
+                                            "DEX float binary helper received unrelated opcode");
+    }
+    value = std::bit_cast<uint32_t>(result);
+    return core::Status::ok();
+}
+
+core::Status applyDoubleBinaryOperation(uint8_t opcode,
+                                        uint64_t lhsBits,
+                                        uint64_t rhsBits,
+                                        uint64_t& value) {
+    const uint8_t normalized = opcode >= 0xcbu && opcode <= 0xcfu
+        ? static_cast<uint8_t>(opcode - 0x20u) : opcode;
+    const double lhs = std::bit_cast<double>(lhsBits);
+    const double rhs = std::bit_cast<double>(rhsBits);
+    double result = 0.0;
+    switch (normalized) {
+        case 0xab: result = lhs + rhs; break;
+        case 0xac: result = lhs - rhs; break;
+        case 0xad: result = lhs * rhs; break;
+        case 0xae: result = lhs / rhs; break;
+        case 0xaf: result = std::fmod(lhs, rhs); break;
+        default: return core::Status::error(core::StatusCode::InternalError,
+                                            "DEX double binary helper received unrelated opcode");
+    }
+    value = std::bit_cast<uint64_t>(result);
+    return core::Status::ok();
 }
 
 

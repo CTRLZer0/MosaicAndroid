@@ -75,12 +75,16 @@ core::Status AndroidExecutionContext::dispatchAndroidContentSemantics(
         if (request.argumentWords[0] == 0 || name == nullptr || name->kind != AndroidObjectKind::String)
             return invalid("Context.getSystemService arguments are invalid");
         handled = true;
-        if (name->stringValue != "activity")
+        std::string_view descriptor;
+        if (name->stringValue == "activity") descriptor = "Landroid/app/ActivityManager;";
+        else if (name->stringValue == "accessibility")
+            descriptor = "Landroid/view/accessibility/AccessibilityManager;";
+        else
             return unsupported("Context.getSystemService is not implemented for service: " + name->stringValue);
         auto found = systemServiceHandles_.find(name->stringValue);
         if (found == systemServiceHandles_.end()) {
             AndroidObjectHandle service = 0;
-            auto status = allocateObject("Landroid/app/ActivityManager;", service);
+            auto status = allocateObject(descriptor, service);
             if (!status) return status;
             found = systemServiceHandles_.emplace(name->stringValue, service).first;
         }

@@ -29,10 +29,16 @@ std::span<const std::string_view> frameworkDirectSupertypes(std::string_view des
     static constexpr std::array surfaceView{"Landroid/view/View;"sv};
     static constexpr std::array viewGroup{"Landroid/view/View;"sv};
     static constexpr std::array frameLayout{"Landroid/view/ViewGroup;"sv};
+    static constexpr std::array marginLayoutParams{"Landroid/view/ViewGroup$LayoutParams;"sv};
+    static constexpr std::array linearLayoutParams{"Landroid/view/ViewGroup$MarginLayoutParams;"sv};
+    static constexpr std::array frameLayoutParams{"Landroid/view/ViewGroup$MarginLayoutParams;"sv};
     static constexpr std::array linearLayout{"Landroid/view/ViewGroup;"sv};
     static constexpr std::array decorView{"Landroid/view/ViewGroup;"sv};
     static constexpr std::array string{"Ljava/lang/Object;"sv, "Ljava/lang/CharSequence;"sv};
     static constexpr std::array drawable{"Landroid/graphics/drawable/Drawable;"sv};
+    static constexpr std::array valueAnimator{"Landroid/animation/Animator;"sv};
+    static constexpr std::array objectAnimator{"Landroid/animation/ValueAnimator;"sv};
+    static constexpr std::array animatorSet{"Landroid/animation/Animator;"sv};
     static constexpr std::array<std::string_view, 0> empty{};
     if (descriptor == "Landroid/app/Activity;") return activity;
     if (descriptor == "Landroid/app/Application;") return application;
@@ -42,9 +48,15 @@ std::span<const std::string_view> frameworkDirectSupertypes(std::string_view des
     if (descriptor == "Landroid/view/SurfaceView;") return surfaceView;
     if (descriptor == "Landroid/view/ViewGroup;") return viewGroup;
     if (descriptor == "Landroid/widget/FrameLayout;") return frameLayout;
+    if (descriptor == "Landroid/view/ViewGroup$MarginLayoutParams;") return marginLayoutParams;
+    if (descriptor == "Landroid/widget/LinearLayout$LayoutParams;") return linearLayoutParams;
+    if (descriptor == "Landroid/widget/FrameLayout$LayoutParams;") return frameLayoutParams;
     if (descriptor == "Landroid/widget/LinearLayout;") return linearLayout;
     if (descriptor == "Lcom/android/internal/policy/DecorView;") return decorView;
     if (descriptor == "Ljava/lang/String;") return string;
+    if (descriptor == "Landroid/animation/ValueAnimator;") return valueAnimator;
+    if (descriptor == "Landroid/animation/ObjectAnimator;") return objectAnimator;
+    if (descriptor == "Landroid/animation/AnimatorSet;") return animatorSet;
     if (descriptor == "Landroid/graphics/drawable/VectorDrawable;" ||
         descriptor == "Landroid/graphics/drawable/AnimatedVectorDrawable;" ||
         descriptor == "Landroid/graphics/drawable/BitmapDrawable;" ||
@@ -87,6 +99,20 @@ core::Status AndroidExecutionContext::findAppClass(std::string_view classDescrip
                                                    DexClassDefinition& definition) const {
     dex = nullptr;
     definition = {};
+    if (const auto provider = config_.dexClassProviders.find(std::string(classDescriptor));
+        provider != config_.dexClassProviders.end()) {
+        const auto* candidate = dexByName(provider->second);
+        if (candidate == nullptr)
+            return invalid("Dependency Engine class provider is not loaded: " + provider->second);
+        auto status = findDexClassDefinition(candidate->bytes, classDescriptor, definition);
+        if (!status) {
+            if (status.code == core::StatusCode::NotFound)
+                return invalid("Dependency Engine class provider does not contain declared class");
+            return status;
+        }
+        dex = candidate;
+        return core::Status::ok();
+    }
     for (const auto& candidate : dexFiles_) {
         auto status = findDexClassDefinition(candidate.bytes, classDescriptor, definition);
         if (status) {
@@ -106,6 +132,20 @@ core::Status AndroidExecutionContext::findAppMethod(std::string_view classDescri
                                                     DexMethodDefinition& method) const {
     dex = nullptr;
     method = {};
+    if (const auto provider = config_.dexClassProviders.find(std::string(classDescriptor));
+        provider != config_.dexClassProviders.end()) {
+        const auto* candidate = dexByName(provider->second);
+        if (candidate == nullptr)
+            return invalid("Dependency Engine method class provider is not loaded: " + provider->second);
+        auto status = findDexDefinedMethod(candidate->bytes, classDescriptor, name, prototype, method);
+        if (status) {
+            dex = candidate;
+            return core::Status::ok();
+        }
+        if (status.code != core::StatusCode::NotFound) return status;
+        return core::Status::error(core::StatusCode::NotFound,
+                                   "Android method is not declared by the provider DEX class");
+    }
     for (const auto& candidate : dexFiles_) {
         auto status = findDexDefinedMethod(candidate.bytes, classDescriptor,
                                            name, prototype, method);

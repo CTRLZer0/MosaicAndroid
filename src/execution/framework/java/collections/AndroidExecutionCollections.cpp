@@ -61,6 +61,24 @@ core::Status AndroidExecutionContext::dispatchJavaCollectionSemantics(
     }
 
     if (reference.classDescriptor == "Ljava/util/Collections;" &&
+        reference.name == "unmodifiableList" &&
+        reference.prototypeDescriptor == "(Ljava/util/List;)Ljava/util/List;" &&
+        request.argumentWords.size() == 1) {
+        const auto* source = object(request.argumentWords[0]);
+        if (source == nullptr || !isJavaListDescriptor(source->classDescriptor))
+            return invalid("Collections.unmodifiableList requires a valid List");
+        AndroidObjectHandle wrapper = 0;
+        auto status = allocateObject("Ljava/util/Collections$UnmodifiableList;", wrapper);
+        if (!status) return status;
+        auto* proxy = mutableObject(wrapper);
+        if (proxy == nullptr) return invalid("unmodifiableList wrapper allocation lost state");
+        proxy->relatedHandle = request.argumentWords[0];
+        proxy->objectList = source->objectList;
+        result = {DexValueKind::ObjectReference, wrapper};
+        return core::Status::ok();
+    }
+
+    if (reference.classDescriptor == "Ljava/util/Collections;" &&
         reference.name == "synchronizedMap" &&
         reference.prototypeDescriptor == "(Ljava/util/Map;)Ljava/util/Map;" &&
         request.argumentWords.size() == 1) {
@@ -259,8 +277,21 @@ core::Status AndroidExecutionContext::dispatchJavaCollectionSemantics(
     if (isJavaListDescriptor(reference.classDescriptor) && !request.argumentWords.empty()) {
         auto* list = mutableObject(request.argumentWords[0]);
         if (list == nullptr) return invalid("java.util.List receiver is invalid");
+        const bool unmodifiable = list->classDescriptor == "Ljava/util/Collections$UnmodifiableList;";
+        if (unmodifiable) {
+            const auto* backing = object(list->relatedHandle);
+            if (backing == nullptr || !isJavaListDescriptor(backing->classDescriptor))
+                return invalid("unmodifiableList wrapper lost backing List");
+            list->objectList = backing->objectList;
+        }
         auto viewStatus = refreshJavaMapView(*list);
         if (!viewStatus) return viewStatus;
+        const bool mutator = reference.name == "add" || reference.name == "set" ||
+                             reference.name == "remove" || reference.name == "clear" ||
+                             reference.name == "addAll" || reference.name == "removeAll" ||
+                             reference.name == "retainAll";
+        if (unmodifiable && mutator)
+            return unsupported("java.util.Collections.unmodifiableList rejects mutation");
         auto validIndex = [&](uint32_t index) { return index < list->objectList.size(); };
         auto validAddIndex = [&](uint32_t index) { return index <= list->objectList.size(); };
 
