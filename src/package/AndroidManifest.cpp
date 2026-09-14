@@ -259,6 +259,9 @@ struct ComponentCandidate {
     bool exported = false;
     bool launcher = false;
     uint32_t configChanges = 0;
+    uint32_t themeResource = 0;
+    uint32_t labelResource = 0;
+    std::string label;
     std::string name;
     std::string target;
 };
@@ -332,6 +335,13 @@ core::Status parseStartElement(std::span<const uint8_t> document, size_t chunkOf
         }
     } else if (*elementName == "application") {
         if (const auto* name = findAttribute(attributes, "name")) out.applicationClass = name->value;
+        if (const auto* label = findAttribute(attributes, "label")) {
+            if (label->dataType == kTypeReference) out.applicationLabelResource = label->data;
+            else out.applicationLabel = label->value;
+        }
+        if (const auto theme = integerAttribute(findAttribute(attributes, "theme"));
+            theme && *theme <= std::numeric_limits<uint32_t>::max())
+            out.applicationThemeResource = static_cast<uint32_t>(*theme);
     } else if (*elementName == "activity" || *elementName == "activity-alias") {
         component = {};
         component.active = true;
@@ -341,6 +351,13 @@ core::Status parseStartElement(std::span<const uint8_t> document, size_t chunkOf
         if (const auto value = integerAttribute(findAttribute(attributes, "configChanges"));
             value && *value <= std::numeric_limits<uint32_t>::max())
             component.configChanges = static_cast<uint32_t>(*value);
+        if (const auto theme = integerAttribute(findAttribute(attributes, "theme"));
+            theme && *theme <= std::numeric_limits<uint32_t>::max())
+            component.themeResource = static_cast<uint32_t>(*theme);
+        if (const auto* label = findAttribute(attributes, "label")) {
+            if (label->dataType == kTypeReference) component.labelResource = label->data;
+            else component.label = label->value;
+        }
         if (const auto* name = findAttribute(attributes, "name")) component.name = name->value;
         if (const auto* target = findAttribute(attributes, "targetActivity")) component.target = target->value;
     } else if (*elementName == "intent-filter" && component.active) {
@@ -375,6 +392,9 @@ void closeElement(std::string_view elementName, size_t depth,
             out.launchIsAlias = component.alias;
             out.launchActivityExported = component.exported;
             out.launchActivityConfigChanges = component.configChanges;
+            out.launchActivityLabel = component.label;
+            out.launchActivityLabelResource = component.labelResource;
+            out.launchActivityThemeResource = component.themeResource;
         }
         component = {};
         filter = {};

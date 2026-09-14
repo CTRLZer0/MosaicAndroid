@@ -13,6 +13,14 @@ uint32_t arithmeticShiftRight32(uint32_t value, uint32_t distance) noexcept {
 }
 
 
+uint64_t arithmeticShiftRight64(uint64_t value, uint32_t distance) noexcept {
+    distance &= 63u;
+    if (distance == 0) return value;
+    const uint64_t shifted = value >> distance;
+    if ((value & 0x8000000000000000ULL) == 0) return shifted;
+    return shifted | (~uint64_t{0} << (64u - distance));
+}
+
 }  // namespace
 
 core::Status applyIntBinaryOperation(uint8_t opcode,
@@ -108,6 +116,56 @@ core::Status applyIntLiteralOperation(uint8_t opcode,
         default:
             return core::Status::error(core::StatusCode::InternalError,
                                        "DEX int literal helper received an unrelated opcode");
+    }
+}
+
+
+core::Status applyLongBinaryOperation(uint8_t opcode,
+                                      uint64_t lhs,
+                                      uint64_t rhs,
+                                      uint32_t pc,
+                                      uint64_t& value,
+                                      DexInterpreterOutcome& out) {
+    const uint8_t normalized = opcode >= 0xbbu && opcode <= 0xc5u
+        ? static_cast<uint8_t>(opcode - 0x20u) : opcode;
+    switch (normalized) {
+        case 0x9b: value = lhs + rhs; return core::Status::ok();
+        case 0x9c: value = lhs - rhs; return core::Status::ok();
+        case 0x9d: value = lhs * rhs; return core::Status::ok();
+        case 0x9e: {
+            const int64_t divisor = static_cast<int64_t>(rhs);
+            if (divisor == 0) {
+                markRuntimeError(out, pc, opcode);
+                return core::Status::error(core::StatusCode::InvalidArgument,
+                                           "DEX long division would throw ArithmeticException");
+            }
+            const int64_t dividend = static_cast<int64_t>(lhs);
+            value = dividend == std::numeric_limits<int64_t>::min() && divisor == -1
+                ? static_cast<uint64_t>(std::numeric_limits<int64_t>::min())
+                : static_cast<uint64_t>(dividend / divisor);
+            return core::Status::ok();
+        }
+        case 0x9f: {
+            const int64_t divisor = static_cast<int64_t>(rhs);
+            if (divisor == 0) {
+                markRuntimeError(out, pc, opcode);
+                return core::Status::error(core::StatusCode::InvalidArgument,
+                                           "DEX long remainder would throw ArithmeticException");
+            }
+            const int64_t dividend = static_cast<int64_t>(lhs);
+            value = dividend == std::numeric_limits<int64_t>::min() && divisor == -1
+                ? 0u : static_cast<uint64_t>(dividend % divisor);
+            return core::Status::ok();
+        }
+        case 0xa0: value = lhs & rhs; return core::Status::ok();
+        case 0xa1: value = lhs | rhs; return core::Status::ok();
+        case 0xa2: value = lhs ^ rhs; return core::Status::ok();
+        case 0xa3: value = lhs << (static_cast<uint32_t>(rhs) & 63u); return core::Status::ok();
+        case 0xa4: value = arithmeticShiftRight64(lhs, static_cast<uint32_t>(rhs)); return core::Status::ok();
+        case 0xa5: value = lhs >> (static_cast<uint32_t>(rhs) & 63u); return core::Status::ok();
+        default:
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "DEX long binary helper received an unrelated opcode");
     }
 }
 

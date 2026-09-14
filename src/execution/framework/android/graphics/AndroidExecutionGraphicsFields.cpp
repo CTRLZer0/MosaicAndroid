@@ -8,6 +8,32 @@ namespace mosaic::android {
 core::Status AndroidExecutionContext::readAndroidGraphicsStaticField(
     const DexFieldReference& reference, DexResult& out, bool& handled) {
     handled = false;
+    struct PaintEnumSet { std::string_view descriptor; std::array<std::string_view, 3> names; };
+    static constexpr PaintEnumSet paintEnums[] = {
+        {"Landroid/graphics/Paint$Style;", {"FILL", "STROKE", "FILL_AND_STROKE"}},
+        {"Landroid/graphics/Paint$Cap;", {"BUTT", "ROUND", "SQUARE"}},
+        {"Landroid/graphics/Paint$Join;", {"MITER", "ROUND", "BEVEL"}},
+    };
+    for (const auto& set : paintEnums) {
+        if (reference.classDescriptor != set.descriptor || reference.typeDescriptor != set.descriptor) continue;
+        for (size_t ordinal = 0; ordinal < set.names.size(); ++ordinal) {
+            if (reference.name != set.names[ordinal]) continue;
+            AndroidObjectHandle value = 0;
+            auto status = allocateObject(reference.classDescriptor, value);
+            if (!status) return status;
+            auto* object = mutableObject(value);
+            if (object == nullptr)
+                return core::Status::error(core::StatusCode::InternalError,
+                                           "Paint enum allocation lost object state");
+            object->stringValue.assign(set.names[ordinal]);
+            object->intValue = static_cast<int32_t>(ordinal);
+            out = {DexValueKind::ObjectReference, value};
+            handled = true;
+            return core::Status::ok();
+        }
+        return core::Status::ok();
+    }
+
     if (reference.classDescriptor != "Landroid/graphics/PorterDuff$Mode;" ||
         reference.typeDescriptor != "Landroid/graphics/PorterDuff$Mode;") {
         return core::Status::ok();

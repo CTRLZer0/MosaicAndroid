@@ -25,6 +25,28 @@ core::Status AndroidExecutionContext::inflateXmlNode(const AndroidBinaryXmlNode&
                                                      AndroidObjectHandle context,
                                                      AndroidObjectHandle& out) {
     out = 0;
+    if (node.name == "include") {
+        uint32_t layoutResource = 0;
+        uint32_t overrideID = 0;
+        for (const auto& attribute : node.attributes) {
+            if (attribute.name == "layout" && attribute.dataType == 0x01u)
+                layoutResource = attribute.data;
+            if ((attribute.resourceID == 0x010100d0u || attribute.name == "id") &&
+                (attribute.dataType == 0x01u || attribute.dataType == 0x10u ||
+                 attribute.dataType == 0x11u))
+                overrideID = attribute.data;
+        }
+        if (layoutResource == 0)
+            return invalid("Android <include> element has no layout resource");
+        auto status = inflateLayoutResource(layoutResource, context, out);
+        if (!status) return status;
+        if (overrideID != 0) {
+            auto* included = mutableObject(out);
+            if (included == nullptr) return invalid("Android included layout root is invalid");
+            included->viewID = overrideID;
+        }
+        return core::Status::ok();
+    }
     const std::string descriptor = layoutDescriptor(node.name);
     if (descriptor.empty()) return invalid("Android layout element has no class descriptor");
     auto status = allocateObject(descriptor, out);
@@ -34,6 +56,42 @@ core::Status AndroidExecutionContext::inflateXmlNode(const AndroidBinaryXmlNode&
                                                     "Android layout allocation lost object handle");
     if (!isViewKind(info->kind)) info->kind = AndroidObjectKind::View;
     info->contextHandle = context;
+
+    // XML inflation constructs application/AndroidX View classes, not merely
+    // allocates them. Prefer the standard XML constructor (Context,AttributeSet)
+    // and fall back to the common framework-compatible variants. AttributeSet
+    // materialization is still pending, so a null AttributeSet is supplied;
+    // Android constructors are required to tolerate it.
+    const LoadedDex* constructorDex = nullptr;
+    DexMethodDefinition constructor;
+    struct ConstructorCandidate { std::string_view prototype; uint32_t words; };
+    static constexpr ConstructorCandidate kConstructors[] = {
+        {"(Landroid/content/Context;Landroid/util/AttributeSet;)V", 3},
+        {"(Landroid/content/Context;)V", 2},
+        {"(Landroid/content/Context;Landroid/util/AttributeSet;I)V", 4},
+        {"(Landroid/content/Context;Landroid/util/AttributeSet;II)V", 5},
+    };
+    for (const auto& candidate : kConstructors) {
+        auto constructorStatus = findAppMethod(descriptor, "<init>", candidate.prototype,
+                                               constructorDex, constructor);
+        if (!constructorStatus) {
+            if (constructorStatus.code == core::StatusCode::NotFound) continue;
+            return constructorStatus;
+        }
+        DexRegister incoming[5] = {out, context, 0, 0, 0};
+        DexResult constructorResult;
+        constructorStatus = executeDefinedMethodInternal(
+            *constructorDex, constructor,
+            std::span<const DexRegister>(incoming, candidate.words), 0, constructorResult);
+        if (!constructorStatus) return constructorStatus;
+        if (constructorResult.kind != DexValueKind::Void)
+            return invalid("Android inflated View constructor returned non-void");
+        break;
+    }
+    info = mutableObject(out);
+    if (info == nullptr) return invalid("Android inflated View became invalid after construction");
+    if (!isViewKind(info->kind)) info->kind = AndroidObjectKind::View;
+    if (info->contextHandle == 0) info->contextHandle = context;
     for (const auto& attribute : node.attributes) {
         if (attribute.resourceID == 0x010100d0u || attribute.name == "id") {
             if (attribute.dataType == 0x01u || attribute.dataType == 0x10u ||

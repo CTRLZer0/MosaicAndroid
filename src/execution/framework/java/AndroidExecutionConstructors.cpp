@@ -80,6 +80,29 @@ core::Status AndroidExecutionContext::dispatchConstructorSemantics(
             result.kind = DexValueKind::Void;
             return core::Status::ok();
         }
+        const bool frameworkViewConstructor =
+            (reference.classDescriptor.starts_with("Landroid/view/") ||
+             reference.classDescriptor.starts_with("Landroid/widget/")) &&
+            (reference.prototypeDescriptor == "(Landroid/content/Context;)V" ||
+             reference.prototypeDescriptor == "(Landroid/content/Context;Landroid/util/AttributeSet;)V" ||
+             reference.prototypeDescriptor == "(Landroid/content/Context;Landroid/util/AttributeSet;I)V" ||
+             reference.prototypeDescriptor == "(Landroid/content/Context;Landroid/util/AttributeSet;II)V");
+        if (frameworkViewConstructor) {
+            if (request.argumentWords.size() < 2 || request.argumentWords[1] == 0)
+                return invalid("Android View constructor requires a non-null Context");
+            const auto* context = object(request.argumentWords[1]);
+            if (context == nullptr) return invalid("Android View constructor Context is invalid");
+            bool isContext = false;
+            auto status = isDescriptorAssignableFrom("Landroid/content/Context;",
+                                                     context->classDescriptor, isContext);
+            if (!status) return status;
+            if (!isContext) return invalid("Android View constructor argument is not a Context");
+            if (!isViewKind(receiver->kind)) receiver->kind = AndroidObjectKind::View;
+            receiver->contextHandle = request.argumentWords[1];
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+
         if (reference.classDescriptor == "Ljava/util/concurrent/atomic/AtomicReference;" &&
             (reference.prototypeDescriptor == "()V" ||
              reference.prototypeDescriptor == "(Ljava/lang/Object;)V")) {
@@ -195,7 +218,9 @@ core::Status AndroidExecutionContext::dispatchConstructorSemantics(
             reference.classDescriptor == "Landroid/view/ContextThemeWrapper;" ||
             reference.classDescriptor == "Landroid/app/Activity;" ||
             reference.classDescriptor == "Landroid/app/Application;" ||
-            reference.classDescriptor == "Landroid/app/Fragment;") {
+            reference.classDescriptor == "Landroid/app/Fragment;" ||
+            reference.classDescriptor == "Landroid/graphics/drawable/Drawable;" ||
+            reference.classDescriptor == "Landroid/graphics/drawable/Drawable$ConstantState;") {
             result.kind = DexValueKind::Void;
             return core::Status::ok();
         }

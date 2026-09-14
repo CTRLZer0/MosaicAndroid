@@ -34,11 +34,17 @@ struct AndroidManifestInfo {
     bool hasTargetSdk = false;
 
     std::string applicationClass;
+    std::string applicationLabel;
+    uint32_t applicationLabelResource = 0;
+    uint32_t applicationThemeResource = 0;
     std::string launchActivity;
     std::string launchTargetActivity;
     bool launchIsAlias = false;
     bool launchActivityExported = false;
     uint32_t launchActivityConfigChanges = 0;
+    std::string launchActivityLabel;
+    uint32_t launchActivityLabelResource = 0;
+    uint32_t launchActivityThemeResource = 0;
 };
 
 /// Parses Android's compiled binary XML representation. Text XML is rejected

@@ -91,6 +91,11 @@ target_link_libraries(mosaic_android
     PRIVATE
         ZLIB::ZLIB)
 
+if(TARGET Mosaic::DependencyEngine)
+    target_link_libraries(mosaic_android PRIVATE Mosaic::DependencyEngine)
+    target_compile_definitions(mosaic_android PRIVATE MOSAIC_ANDROID_HAS_DEPENDENCY_ENGINE=1)
+endif()
+
 if(COMMAND mosaic_enable_warnings)
     mosaic_enable_warnings(mosaic_android)
 endif()

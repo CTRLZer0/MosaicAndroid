@@ -81,6 +81,28 @@ core::Status AndroidExecutionContext::dispatchJavaLocaleSemantics(
         return core::Status::ok();
     }
 
+    if (reference.name == "setDefault" &&
+        reference.prototypeDescriptor == "(Ljava/util/Locale;)V" &&
+        request.argumentWords.size() == 1) {
+        const AndroidObjectHandle handle = request.argumentWords[0];
+        const auto* locale = object(handle);
+        if (locale == nullptr)
+            return invalid("Locale.setDefault received invalid handle " + std::to_string(handle));
+        if (locale->classDescriptor != "Ljava/util/Locale;")
+            return invalid("Locale.setDefault received " + locale->classDescriptor +
+                           " at handle " + std::to_string(handle));
+        defaultLocaleHandle_ = handle;
+        config_.profile.localeLanguage = locale->stringValue;
+        config_.profile.localeCountry = locale->textValue;
+        if (localeListHandle_ != 0) {
+            auto* locales = mutableObject(localeListHandle_);
+            if (locales != nullptr) locales->objectList = {defaultLocaleHandle_};
+        }
+        result.kind = DexValueKind::Void;
+        handled = true;
+        return core::Status::ok();
+    }
+
     if (request.argumentWords.empty()) return core::Status::ok();
     const auto* locale = object(request.argumentWords[0]);
     if (locale == nullptr) return invalid("java.util.Locale receiver is invalid");

@@ -1048,6 +1048,74 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 }
                 break;
             }
+            case 0x7b: case 0x7c: case 0x7d: case 0x7e:
+            case 0x81: case 0x84: case 0x8d: case 0x8e: case 0x8f: {
+                const uint32_t dst = (first >> 8u) & 0x0fu;
+                const uint32_t src = (first >> 12u) & 0x0fu;
+                if (!validRegister(frame, dst) || !validRegister(frame, src))
+                    return invalidInstruction(out, pc, opcode, "DEX unary/conversion register exceeds frame");
+                switch (opcode) {
+                    case 0x7b:
+                        frame.registers[dst] = 0u - frame.registers[src];
+                        break;
+                    case 0x7c:
+                        frame.registers[dst] = ~frame.registers[src];
+                        break;
+                    case 0x7d:
+                    case 0x7e: {
+                        if (!validWideRegister(frame, dst) || !validWideRegister(frame, src))
+                            return invalidInstruction(out, pc, opcode, "DEX long unary register pair exceeds frame");
+                        const uint64_t input = readWide(frame, src);
+                        writeWide(frame, dst, opcode == 0x7d ? (0ULL - input) : ~input);
+                        break;
+                    }
+                    case 0x81: {
+                        if (!validWideRegister(frame, dst))
+                            return invalidInstruction(out, pc, opcode, "DEX int-to-long destination pair exceeds frame");
+                        const int64_t value = static_cast<int64_t>(asSigned32(frame.registers[src]));
+                        writeWide(frame, dst, static_cast<uint64_t>(value));
+                        break;
+                    }
+                    case 0x84:
+                        if (!validWideRegister(frame, src))
+                            return invalidInstruction(out, pc, opcode, "DEX long-to-int source pair exceeds frame");
+                        frame.registers[dst] = static_cast<uint32_t>(readWide(frame, src));
+                        break;
+                    case 0x8d:
+                        frame.registers[dst] = static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(frame.registers[src])));
+                        break;
+                    case 0x8e:
+                        frame.registers[dst] = frame.registers[src] & 0xffffu;
+                        break;
+                    case 0x8f:
+                        frame.registers[dst] = static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(frame.registers[src])));
+                        break;
+                    default: break;
+                }
+                frame.dexPc = pc + 1;
+                break;
+            }
+            case 0x9b: case 0x9c: case 0x9d: case 0x9e: case 0x9f:
+            case 0xa0: case 0xa1: case 0xa2: case 0xa3: case 0xa4: case 0xa5: {
+                if (!validCodeRange(code, pc, 2))
+                    return invalidInstruction(out, pc, opcode, "truncated DEX long binary operation");
+                const uint32_t dst = first >> 8u;
+                const uint16_t regs = code.instructions[pc + 1];
+                const uint32_t lhsReg = regs & 0xffu;
+                const uint32_t rhsReg = regs >> 8u;
+                if (!validWideRegister(frame, dst) || !validWideRegister(frame, lhsReg) || !validRegister(frame, rhsReg))
+                    return invalidInstruction(out, pc, opcode, "DEX long binary register exceeds frame");
+                const bool shift = opcode >= 0xa3;
+                if (!shift && !validWideRegister(frame, rhsReg))
+                    return invalidInstruction(out, pc, opcode, "DEX long binary rhs pair exceeds frame");
+                const uint64_t rhs = shift ? static_cast<uint64_t>(frame.registers[rhsReg]) : readWide(frame, rhsReg);
+                uint64_t value = 0;
+                auto status = applyLongBinaryOperation(opcode, readWide(frame, lhsReg), rhs, pc, value, out);
+                if (!status) return status;
+                writeWide(frame, dst, value);
+                frame.dexPc = pc + 2;
+                break;
+            }
             case 0x90: case 0x91: case 0x92: case 0x93: case 0x94:
             case 0x95: case 0x96: case 0x97: case 0x98: case 0x99: case 0x9a: {  // int (23x)
                 if (!validCodeRange(code, pc, 2))
@@ -1077,6 +1145,23 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                                                       pc, value, out);
                 if (!status) return status;
                 frame.registers[dst] = value;
+                frame.dexPc = pc + 1;
+                break;
+            }
+            case 0xbb: case 0xbc: case 0xbd: case 0xbe: case 0xbf:
+            case 0xc0: case 0xc1: case 0xc2: case 0xc3: case 0xc4: case 0xc5: {
+                const uint32_t dst = (first >> 8u) & 0x0fu;
+                const uint32_t rhsReg = (first >> 12u) & 0x0fu;
+                if (!validWideRegister(frame, dst) || !validRegister(frame, rhsReg))
+                    return invalidInstruction(out, pc, opcode, "DEX long/2addr register exceeds frame");
+                const bool shift = opcode >= 0xc3;
+                if (!shift && !validWideRegister(frame, rhsReg))
+                    return invalidInstruction(out, pc, opcode, "DEX long/2addr rhs pair exceeds frame");
+                const uint64_t rhs = shift ? static_cast<uint64_t>(frame.registers[rhsReg]) : readWide(frame, rhsReg);
+                uint64_t value = 0;
+                auto status = applyLongBinaryOperation(opcode, readWide(frame, dst), rhs, pc, value, out);
+                if (!status) return status;
+                writeWide(frame, dst, value);
                 frame.dexPc = pc + 1;
                 break;
             }

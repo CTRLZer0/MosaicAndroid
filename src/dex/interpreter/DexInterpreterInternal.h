@@ -11,6 +11,7 @@ int32_t asSigned32(DexRegister value);
 
 core::Status applyIntBinaryOperation(uint8_t opcode, uint32_t lhs, uint32_t rhs, uint32_t pc, uint32_t& value, DexInterpreterOutcome& out);
 core::Status applyIntLiteralOperation(uint8_t opcode, uint32_t source, int32_t literal, uint32_t pc, uint32_t& value, DexInterpreterOutcome& out);
+core::Status applyLongBinaryOperation(uint8_t opcode, uint64_t lhs, uint64_t rhs, uint32_t pc, uint64_t& value, DexInterpreterOutcome& out);
 
 core::Status dispatchInvoke(DexInterpreterDelegate* delegate, uint8_t opcode, uint32_t pc, uint32_t methodIndex, std::span<const DexRegister> arguments, DexResult& result, DexInterpreterOutcome& out);
 core::Status dispatchString(DexInterpreterDelegate* delegate, uint8_t opcode, uint32_t pc, uint32_t stringIndex, DexRegister& result, DexInterpreterOutcome& out);

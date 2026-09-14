@@ -15,6 +15,7 @@
 #include <mosaicandroid/runtime/AndroidRuntimeSession.h>
 
 #include <mosaicandroid/runtime/AndroidBackendOwnership.h>
+#include "AndroidDependencyClosure.h"
 #include <mosaic/core/GuestWindowProtocol.h>
 
 #include <algorithm>
@@ -117,6 +118,9 @@ core::Status prepareAndroidRuntimePackage(const std::filesystem::path& apkPath,
 
     AndroidPreparedPackage prepared;
     auto status = buildAndroidLaunchDescriptor(apkPath, prepared.launch);
+    if (!status) return status;
+
+    status = reconcileDependencyClosure(apkPath, prepared.launch);
     if (!status) return status;
 
     prepared.dexFiles.reserve(prepared.launch.dexEntries.size());
@@ -269,7 +273,9 @@ core::Status AndroidRuntimeSession::create(AndroidPreparedPackage package,
         if (!status) return status;
         executionConfig.profile = config.profile;
         executionConfig.packageName = package.launch.packageName;
+        executionConfig.activityLabel = package.launch.activityLabel;
         executionConfig.activityConfigChanges = package.launch.activityConfigChanges;
+        executionConfig.themeResource = package.launch.themeResource;
         executionConfig.dexEntries = package.launch.dexEntries;
         status = AndroidExecutionContext::create(std::move(executionConfig),
                                                  backend.get(), execution);
@@ -295,7 +301,8 @@ core::Status AndroidRuntimeSession::ensureLauncherWindow() {
     if (launcherCreated_) return core::Status::ok();
 
     AndroidActivityWindowConfig window;
-    window.title = package_.launch.targetActivity;
+    window.title = package_.launch.activityLabel.empty()
+        ? package_.launch.targetActivity : package_.launch.activityLabel;
     window.inputKey = config_.inputKey;
     window.initialFrame = config_.launcherFrame;
     window.screenWidth = config_.screenWidth;

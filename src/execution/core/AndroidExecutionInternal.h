@@ -81,6 +81,7 @@ inline bool isJavaMapDescriptor(std::string_view descriptor) noexcept {
            descriptor == "Ljava/util/LinkedHashMap;" ||
            descriptor == "Ljava/util/WeakHashMap;" ||
            descriptor == "Ljava/util/TreeMap;" ||
+           descriptor == "Ljava/util/concurrent/ConcurrentHashMap;" ||
            descriptor == "Ljava/util/Collections$SynchronizedMap;";
 }
 

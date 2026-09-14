@@ -11,6 +11,7 @@
  */
 #include <mosaicandroid/runtime/AndroidLaunch.h>
 #include <mosaicandroid/package/AndroidManifest.h>
+#include <mosaicandroid/resources/AndroidResourceTable.h>
 
 #include <algorithm>
 
@@ -56,11 +57,24 @@ core::Status buildAndroidLaunchDescriptor(const std::filesystem::path& apkPath,
         : resolveAndroidComponentName(manifest.packageName, manifest.applicationClass);
     out.versionName = manifest.versionName;
     out.versionCode = manifest.versionCode;
+    out.activityLabel = !manifest.launchActivityLabel.empty()
+        ? manifest.launchActivityLabel : manifest.applicationLabel;
+    const uint32_t labelResource = manifest.launchActivityLabelResource != 0
+        ? manifest.launchActivityLabelResource : manifest.applicationLabelResource;
+    if (out.activityLabel.empty() && labelResource != 0) {
+        std::shared_ptr<AndroidResourceTable> resources;
+        auto resourceStatus = AndroidResourceTable::loadFromApk(apkPath, resources);
+        if (!resourceStatus) return resourceStatus;
+        resourceStatus = resources->resolveString(labelResource, out.activityLabel);
+        if (!resourceStatus) return resourceStatus;
+    }
     out.minSdk = manifest.minSdk;
     out.targetSdk = manifest.targetSdk;
     out.componentIsAlias = manifest.launchIsAlias;
     out.componentExported = manifest.launchActivityExported;
     out.activityConfigChanges = manifest.launchActivityConfigChanges;
+    out.themeResource = manifest.launchActivityThemeResource != 0
+        ? manifest.launchActivityThemeResource : manifest.applicationThemeResource;
     out.hasNativeCode = hasNativeCode;
     out.nativeAbi = hasNativeCode ? ApkAbi::Arm64V8a : ApkAbi::Unknown;
     out.dexEntries = package.dexFiles;

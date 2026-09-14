@@ -200,18 +200,53 @@ core::Status AndroidResourceTable::parse(
                         if (entrySize < 8 || !rangeWithin(entryOffset, entrySize, child + childSize)) {
                             return invalid("Android resource entry size is invalid");
                         }
-                        if ((entryFlags & kEntryFlagComplex) != 0) return core::Status::ok();
                         const auto entryName = keyStrings.get(keyIndex);
                         if (!entryName) return invalid("Android resource key index is invalid");
+                        const uint32_t resourceID = (static_cast<uint32_t>(packageID) << 24u) |
+                                                    (static_cast<uint32_t>(adjustedType) << 16u) |
+                                                    (entryIndex & 0xffffu);
+                        if ((entryFlags & kEntryFlagComplex) != 0) {
+                            if (entrySize < 16u || !rangeWithin(entryOffset, entrySize, child + childSize))
+                                return invalid("Android complex resource entry header is invalid");
+                            const uint32_t parentResourceID = read32(data.data() + entryOffset + 8u);
+                            const uint32_t mapCount = read32(data.data() + entryOffset + 12u);
+                            const size_t mapsOffset = entryOffset + entrySize;
+                            const uint64_t mapBytes64 = static_cast<uint64_t>(mapCount) * 12ull;
+                            if (mapBytes64 > std::numeric_limits<size_t>::max() ||
+                                !rangeWithin(mapsOffset, static_cast<size_t>(mapBytes64), child + childSize))
+                                return invalid("Android complex resource map exceeds type chunk");
+                            StoredBag bag;
+                            bag.parentResourceID = parentResourceID;
+                            bag.defaultConfiguration = isDefault;
+                            bag.values.reserve(mapCount);
+                            for (uint32_t mapIndex = 0; mapIndex < mapCount; ++mapIndex) {
+                                const size_t mapOffset = mapsOffset + static_cast<size_t>(mapIndex) * 12u;
+                                const uint32_t nameResourceID = read32(data.data() + mapOffset);
+                                if (read16(data.data() + mapOffset + 4u) < 8u)
+                                    return invalid("Android complex resource map value is truncated");
+                                AndroidResourceValue mapValue;
+                                mapValue.dataType = data[mapOffset + 7u];
+                                mapValue.data = read32(data.data() + mapOffset + 8u);
+                                bag.values.insert_or_assign(nameResourceID, mapValue);
+                            }
+                            auto foundBag = table->bags_.find(resourceID);
+                            if (foundBag == table->bags_.end() ||
+                                (!foundBag->second.defaultConfiguration && isDefault))
+                                table->bags_[resourceID] = std::move(bag);
+                            std::string key;
+                            key.reserve(packageName.size() + typeName->size() + entryName->size() + 2u);
+                            key.append(packageName); key.push_back(':'); key.append(*typeName);
+                            key.push_back('/'); key.append(*entryName);
+                            table->identifiers_.insert_or_assign(std::move(key), resourceID);
+                            return core::Status::ok();
+                        }
                         const size_t valueOffset = entryOffset + entrySize;
                         if (!rangeWithin(valueOffset, 8, child + childSize) ||
                             read16(data.data() + valueOffset) < 8) {
                             return invalid("Android resource Res_value is truncated");
                         }
                         AndroidResourceEntry entry;
-                        entry.resourceID = (static_cast<uint32_t>(packageID) << 24u) |
-                                           (static_cast<uint32_t>(adjustedType) << 16u) |
-                                           (entryIndex & 0xffffu);
+                        entry.resourceID = resourceID;
                         entry.packageName = packageName;
                         entry.typeName = *typeName;
                         entry.entryName = *entryName;
@@ -278,10 +313,55 @@ core::Status AndroidResourceTable::parse(
     if (cursor != data.size() || !haveValuePool || packagesSeen != packageCount) {
         return invalid("Android resource table chunk/package structure is inconsistent");
     }
+    table->identifiers_.reserve(table->entries_.size());
+    for (const auto& [resourceID, stored] : table->entries_) {
+        const auto& entry = stored.entry;
+        std::string key;
+        key.reserve(entry.packageName.size() + entry.typeName.size() + entry.entryName.size() + 2u);
+        key.append(entry.packageName);
+        key.push_back(':');
+        key.append(entry.typeName);
+        key.push_back('/');
+        key.append(entry.entryName);
+        table->identifiers_.insert_or_assign(std::move(key), resourceID);
+    }
     out = std::move(table);
     return core::Status::ok();
 }
 
+
+uint32_t AndroidResourceTable::identifier(std::string_view name,
+                                          std::string_view defaultType,
+                                          std::string_view defaultPackage) const noexcept {
+    if (name.empty()) return 0;
+
+    std::string_view package = defaultPackage;
+    std::string_view type = defaultType;
+    std::string_view entry = name;
+
+    const size_t colon = name.find(':');
+    const size_t slash = name.find('/');
+    if (colon != std::string_view::npos && (slash == std::string_view::npos || colon < slash)) {
+        package = name.substr(0, colon);
+        entry = name.substr(colon + 1u);
+    }
+    const size_t entrySlash = entry.find('/');
+    if (entrySlash != std::string_view::npos) {
+        type = entry.substr(0, entrySlash);
+        entry = entry.substr(entrySlash + 1u);
+    }
+    if (package.empty() || type.empty() || entry.empty()) return 0;
+
+    std::string key;
+    key.reserve(package.size() + type.size() + entry.size() + 2u);
+    key.append(package);
+    key.push_back(':');
+    key.append(type);
+    key.push_back('/');
+    key.append(entry);
+    const auto found = identifiers_.find(key);
+    return found == identifiers_.end() ? 0u : found->second;
+}
 core::Status AndroidResourceTable::lookup(uint32_t resourceID, AndroidResourceEntry& out) const {
     out = {};
     const auto found = entries_.find(resourceID);
@@ -307,6 +387,28 @@ core::Status AndroidResourceTable::resolveValue(uint32_t resourceID,
     }
     out = entry.value;
     return core::Status::ok();
+}
+
+core::Status AndroidResourceTable::resolveBagValue(uint32_t resourceID,
+                                                   uint32_t attributeResourceID,
+                                                   AndroidResourceValue& out,
+                                                   uint32_t maximumDepth) const {
+    out = {};
+    if (maximumDepth == 0)
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "Android resource bag inheritance exceeded limit");
+    const auto found = bags_.find(resourceID);
+    if (found == bags_.end()) return notFound("Android resource ID is not a bag");
+    if (const auto value = found->second.values.find(attributeResourceID);
+        value != found->second.values.end()) {
+        out = value->second;
+        return core::Status::ok();
+    }
+    if (found->second.parentResourceID == 0)
+        return notFound("Android resource bag does not define requested attribute");
+    if (found->second.parentResourceID == resourceID)
+        return invalid("Android resource bag directly inherits from itself");
+    return resolveBagValue(found->second.parentResourceID, attributeResourceID, out, maximumDepth - 1u);
 }
 
 core::Status AndroidResourceTable::resolveString(uint32_t resourceID, std::string& out) const {

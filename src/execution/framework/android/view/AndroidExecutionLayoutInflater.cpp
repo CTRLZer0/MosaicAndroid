@@ -4,6 +4,53 @@
 namespace mosaic::android {
 using namespace execution_detail;
 
+core::Status AndroidExecutionContext::ensureWindowDecorView(
+    AndroidObjectHandle windowHandle, AndroidObjectHandle& decorOut) {
+    decorOut = 0;
+    auto* window = mutableObject(windowHandle);
+    if (window == nullptr || window->classDescriptor != "Landroid/view/Window;")
+        return invalid("Window DecorView owner is invalid");
+    constexpr std::string_view key = "android.view.Window:decorView";
+    if (auto found = window->instanceFields.find(std::string(key));
+        found != window->instanceFields.end() &&
+        found->second.kind == DexValueKind::ObjectReference && found->second.bits != 0) {
+        decorOut = static_cast<AndroidObjectHandle>(found->second.bits);
+        return core::Status::ok();
+    }
+    AndroidObjectHandle decor = 0;
+    auto status = allocateObject("Lcom/android/internal/policy/DecorView;", decor);
+    if (!status) return status;
+    auto* state = mutableObject(decor);
+    if (state == nullptr) return invalid("Window DecorView allocation lost state");
+    state->kind = AndroidObjectKind::View;
+    state->contextHandle = window->contextHandle;
+    state->longValue = window->longValue;
+
+    // PhoneWindow installs an initial content parent before AppCompat replaces
+    // the decor content. AppCompat relies on this exact android.R.id.content
+    // node to migrate pre-existing children into its ContentFrameLayout.
+    constexpr uint32_t kAndroidContentId = 0x01020002u;
+    AndroidObjectHandle contentParent = 0;
+    status = allocateObject("Landroid/widget/FrameLayout;", contentParent);
+    if (!status) return status;
+    auto* contentState = mutableObject(contentParent);
+    if (contentState == nullptr) return invalid("Window content parent allocation lost state");
+    contentState->kind = AndroidObjectKind::View;
+    contentState->contextHandle = state->contextHandle;
+    contentState->viewID = kAndroidContentId;
+    state = mutableObject(decor);
+    if (state == nullptr) return invalid("Window DecorView became invalid while attaching content parent");
+    state->children.push_back(contentParent);
+
+    window = mutableObject(windowHandle);
+    if (window == nullptr) return invalid("Window became invalid while creating DecorView");
+    window->instanceFields[std::string(key)] = {DexValueKind::ObjectReference, decor};
+    window->instanceFields["android.view.Window:contentParent"] =
+        {DexValueKind::ObjectReference, contentParent};
+    decorOut = decor;
+    return core::Status::ok();
+}
+
 core::Status AndroidExecutionContext::dispatchAndroidViewSemantics(
     const DexMethodReference& reference, const DexInvokeRequest& request,
     DexResult& result, bool& handled) {
@@ -18,6 +65,47 @@ core::Status AndroidExecutionContext::dispatchAndroidViewSemantics(
             result = {DexValueKind::ObjectReference, window->callbackHandle};
             return core::Status::ok();
         }
+        if (reference.name == "getDecorView" &&
+            reference.prototypeDescriptor == "()Landroid/view/View;") {
+            AndroidObjectHandle decor = 0;
+            auto status = ensureWindowDecorView(request.argumentWords[0], decor);
+            if (!status) return status;
+            result = {DexValueKind::ObjectReference, decor};
+            return core::Status::ok();
+        }
+        const bool setTransition =
+            (reference.name == "setEnterTransition" || reference.name == "setExitTransition" ||
+             reference.name == "setReenterTransition" || reference.name == "setReturnTransition" ||
+             reference.name == "setSharedElementEnterTransition" ||
+             reference.name == "setSharedElementExitTransition" ||
+             reference.name == "setSharedElementReenterTransition" ||
+             reference.name == "setSharedElementReturnTransition") &&
+            reference.prototypeDescriptor == "(Landroid/transition/Transition;)V" &&
+            request.argumentWords.size() == 2;
+        if (setTransition) {
+            window->instanceFields[std::string("android.view.Window:") + reference.name] =
+                {DexValueKind::ObjectReference, request.argumentWords[1]};
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        const bool getTransition =
+            (reference.name == "getEnterTransition" || reference.name == "getExitTransition" ||
+             reference.name == "getReenterTransition" || reference.name == "getReturnTransition" ||
+             reference.name == "getSharedElementEnterTransition" ||
+             reference.name == "getSharedElementExitTransition" ||
+             reference.name == "getSharedElementReenterTransition" ||
+             reference.name == "getSharedElementReturnTransition") &&
+            reference.prototypeDescriptor == "()Landroid/transition/Transition;" &&
+            request.argumentWords.size() == 1;
+        if (getTransition) {
+            std::string setter = reference.name;
+            setter.replace(0, 3, "set");
+            const auto found = window->instanceFields.find(std::string("android.view.Window:") + setter);
+            result = {DexValueKind::ObjectReference,
+                      found == window->instanceFields.end() ? 0u : found->second.bits};
+            return core::Status::ok();
+        }
+
         if (reference.name == "setCallback" &&
             reference.prototypeDescriptor == "(Landroid/view/Window$Callback;)V" &&
             request.argumentWords.size() == 2) {
@@ -47,6 +135,45 @@ core::Status AndroidExecutionContext::dispatchAndroidViewSemantics(
             window->instanceFields["android.view.Window:backgroundDrawable"] =
                 {DexValueKind::ObjectReference, request.argumentWords[1]};
             result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (reference.name == "setContentView" &&
+            reference.prototypeDescriptor == "(Landroid/view/View;)V" &&
+            request.argumentWords.size() == 2) {
+            const auto* content = object(request.argumentWords[1]);
+            if (content == nullptr || !isViewKind(content->kind))
+                return invalid("Window.setContentView requires a View");
+            AndroidObjectHandle decor = 0;
+            auto status = ensureWindowDecorView(request.argumentWords[0], decor);
+            if (!status) return status;
+            window = mutableObject(request.argumentWords[0]);
+            if (window == nullptr) return invalid("Window became invalid during setContentView");
+            AndroidObjectHandle contentParent = 0;
+            if (auto found = window->instanceFields.find("android.view.Window:contentParent");
+                found != window->instanceFields.end() &&
+                found->second.kind == DexValueKind::ObjectReference) {
+                contentParent = static_cast<AndroidObjectHandle>(found->second.bits);
+            }
+            auto* parent = mutableObject(contentParent);
+            if (parent == nullptr || !isViewKind(parent->kind))
+                return invalid("Window content parent is missing or invalid");
+            parent->children.clear();
+            parent->children.push_back(request.argumentWords[1]);
+            window = mutableObject(request.argumentWords[0]);
+            if (window == nullptr) return invalid("Window became invalid after updating content parent");
+            window->instanceFields["android.view.Window:contentView"] =
+                {DexValueKind::ObjectReference, request.argumentWords[1]};
+            contentViewHandle_ = request.argumentWords[1];
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (reference.name == "findViewById" &&
+            reference.prototypeDescriptor == "(I)Landroid/view/View;" &&
+            request.argumentWords.size() == 2) {
+            AndroidObjectHandle decor = 0;
+            auto status = ensureWindowDecorView(request.argumentWords[0], decor);
+            if (!status) return status;
+            result = {DexValueKind::ObjectReference, findViewById(decor, request.argumentWords[1])};
             return core::Status::ok();
         }
         handled = false;

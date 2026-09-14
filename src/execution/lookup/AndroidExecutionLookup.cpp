@@ -27,7 +27,12 @@ std::span<const std::string_view> frameworkDirectSupertypes(std::string_view des
     static constexpr std::array contextWrapper{"Landroid/content/Context;"sv};
     static constexpr std::array textView{"Landroid/view/View;"sv};
     static constexpr std::array surfaceView{"Landroid/view/View;"sv};
+    static constexpr std::array viewGroup{"Landroid/view/View;"sv};
+    static constexpr std::array frameLayout{"Landroid/view/ViewGroup;"sv};
+    static constexpr std::array linearLayout{"Landroid/view/ViewGroup;"sv};
+    static constexpr std::array decorView{"Landroid/view/ViewGroup;"sv};
     static constexpr std::array string{"Ljava/lang/Object;"sv, "Ljava/lang/CharSequence;"sv};
+    static constexpr std::array drawable{"Landroid/graphics/drawable/Drawable;"sv};
     static constexpr std::array<std::string_view, 0> empty{};
     if (descriptor == "Landroid/app/Activity;") return activity;
     if (descriptor == "Landroid/app/Application;") return application;
@@ -35,7 +40,20 @@ std::span<const std::string_view> frameworkDirectSupertypes(std::string_view des
     if (descriptor == "Landroid/content/ContextWrapper;") return contextWrapper;
     if (descriptor == "Landroid/widget/TextView;") return textView;
     if (descriptor == "Landroid/view/SurfaceView;") return surfaceView;
+    if (descriptor == "Landroid/view/ViewGroup;") return viewGroup;
+    if (descriptor == "Landroid/widget/FrameLayout;") return frameLayout;
+    if (descriptor == "Landroid/widget/LinearLayout;") return linearLayout;
+    if (descriptor == "Lcom/android/internal/policy/DecorView;") return decorView;
     if (descriptor == "Ljava/lang/String;") return string;
+    if (descriptor == "Landroid/graphics/drawable/VectorDrawable;" ||
+        descriptor == "Landroid/graphics/drawable/AnimatedVectorDrawable;" ||
+        descriptor == "Landroid/graphics/drawable/BitmapDrawable;" ||
+        descriptor == "Landroid/graphics/drawable/ColorDrawable;" ||
+        descriptor == "Landroid/graphics/drawable/StateListDrawable;" ||
+        descriptor == "Landroid/graphics/drawable/GradientDrawable;" ||
+        descriptor == "Landroid/graphics/drawable/LayerDrawable;" ||
+        descriptor == "Landroid/graphics/drawable/InsetDrawable;" ||
+        descriptor == "Landroid/graphics/drawable/RippleDrawable;") return drawable;
     return empty;
 }
 

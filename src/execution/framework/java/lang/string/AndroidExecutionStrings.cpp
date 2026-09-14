@@ -1,5 +1,6 @@
 #include <mosaicandroid/execution/AndroidExecution.h>
 #include "../../../../core/AndroidExecutionInternal.h"
+#include "../../util/regex/JavaRegexEngine.h"
 
 #include <charconv>
 #include <cstring>
@@ -159,6 +160,24 @@ core::Status AndroidExecutionContext::dispatchJavaStringSemantics(
             std::u16string needle;
             if (!stringArg(request.argumentWords[1], needle)) return invalid("String.contains argument is invalid");
             result = {DexValueKind::Int32, self.find(needle) != std::u16string::npos ? 1u : 0u};
+            return core::Status::ok();
+        }
+        if (reference.name == "replaceAll" &&
+            reference.prototypeDescriptor == "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;" &&
+            request.argumentWords.size() == 3) {
+            const auto* regex = object(request.argumentWords[1]);
+            const auto* replacement = object(request.argumentWords[2]);
+            if (regex == nullptr || regex->kind != AndroidObjectKind::String ||
+                replacement == nullptr || replacement->kind != AndroidObjectKind::String)
+                return invalid("String.replaceAll requires String regex/replacement arguments");
+            std::string converted;
+            auto status = java_regex::replaceAll(receiver->stringValue, regex->stringValue,
+                                                 replacement->stringValue, converted);
+            if (!status) return status;
+            AndroidObjectHandle text = 0;
+            status = internString(std::move(converted), text);
+            if (!status) return status;
+            result = {DexValueKind::ObjectReference, text};
             return core::Status::ok();
         }
         if (reference.name == "replace" &&

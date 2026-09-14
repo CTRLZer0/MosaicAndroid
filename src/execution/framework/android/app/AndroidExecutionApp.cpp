@@ -114,6 +114,19 @@ core::Status AndroidExecutionContext::dispatchAndroidAppSemantics(
         return core::Status::ok();
     }
 
+    if (activity && reference.name == "getTitle" &&
+        reference.prototypeDescriptor == "()Ljava/lang/CharSequence;" &&
+        request.argumentWords.size() == 1) {
+        if (object(request.argumentWords[0]) == nullptr)
+            return invalid("Activity.getTitle receiver is invalid");
+        handled = true;
+        AndroidObjectHandle title = 0;
+        auto status = internString(config_.activityLabel, title);
+        if (!status) return status;
+        result = {DexValueKind::ObjectReference, title};
+        return core::Status::ok();
+    }
+
     if (activity && reference.name == "getLastNonConfigurationInstance" &&
         reference.prototypeDescriptor == "()Ljava/lang/Object;" &&
         request.argumentWords.size() == 1) {

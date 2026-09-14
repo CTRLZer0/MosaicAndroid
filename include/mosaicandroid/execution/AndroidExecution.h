@@ -107,7 +107,9 @@ struct AndroidExecutionConfig {
     std::filesystem::path apkPath;
     std::string applicationClassDescriptor = "Landroid/app/Application;";
     std::string packageName;
+    std::string activityLabel;
     uint32_t activityConfigChanges = 0;
+    uint32_t themeResource = 0;
     AndroidRuntimeProfile profile;
     std::vector<std::string> dexEntries;
     uint32_t maximumCallDepth = 128;
@@ -129,6 +131,8 @@ struct AndroidObjectInfo {
     std::unordered_map<AndroidObjectHandle, AndroidObjectHandle> objectMap;
     bool mapAccessOrder = false;
     std::unordered_map<std::string, DexResult> bundleValues;
+    std::unordered_map<uint32_t, DexResult> indexedValues;
+    std::unordered_map<uint32_t, uint8_t> indexedValueTypes;
     std::unordered_map<std::string, std::string> preferenceTypes;
     std::unordered_set<std::string> removedPreferenceKeys;
     bool clearPreferences = false;
@@ -260,6 +264,8 @@ private:
                                              DexResult& out, bool& handled);
     core::Status readAndroidGraphicsStaticField(const DexFieldReference& reference,
                                                 DexResult& out, bool& handled);
+    core::Status readAndroidViewStaticField(const DexFieldReference& reference,
+                                            DexResult& out, bool& handled);
     core::Status writeStaticField(const LoadedDex& dex, uint32_t fieldIndex, const DexResult& value);
     core::Status readInstanceField(const LoadedDex& dex, uint32_t fieldIndex,
                                    AndroidObjectHandle object, DexResult& out);
@@ -283,6 +289,8 @@ private:
     core::Status cachedStringObject(const LoadedDex& dex,
                                     uint32_t stringIndex,
                                     AndroidObjectHandle& out);
+    core::Status ensureWindowDecorView(AndroidObjectHandle window,
+                                       AndroidObjectHandle& decorOut);
     core::Status ensureSurfaceForView(AndroidObjectHandle surfaceView,
                                       AndroidObjectHandle& surfaceOut);
     core::Status inflateLayoutResource(uint32_t resourceID,
@@ -294,6 +302,7 @@ private:
     AndroidObjectHandle findViewById(AndroidObjectHandle root, uint32_t viewID) const noexcept;
     core::Status formatStringResource(uint32_t resourceID, AndroidObjectHandle arguments,
                                       std::string& out) const;
+    core::Status materializeDrawable(uint32_t resourceID, AndroidObjectHandle& out);
 
     core::Status executeDefinedMethodInternal(const LoadedDex& dex,
                                               const DexMethodDefinition& method,
@@ -329,12 +338,24 @@ private:
     core::Status dispatchAndroidAppSemantics(const DexMethodReference& reference,
                                               const DexInvokeRequest& request,
                                               DexResult& result, bool& handled);
+    core::Status dispatchAndroidGraphicsSemantics(const DexMethodReference& reference,
+                                                   const DexInvokeRequest& request,
+                                                   DexResult& result, bool& handled);
+    core::Status dispatchAndroidPaintSemantics(const DexMethodReference& reference,
+                                                const DexInvokeRequest& request,
+                                                DexResult& result, bool& handled);
+    core::Status dispatchAndroidBlendSemantics(const DexMethodReference& reference,
+                                                const DexInvokeRequest& request,
+                                                DexResult& result, bool& handled);
     core::Status dispatchAndroidFragmentSemantics(const DexMethodReference& reference,
                                                    const DexInvokeRequest& request,
                                                    DexResult& result, bool& handled);
     core::Status dispatchJavaArraySemantics(const DexMethodReference& reference,
                                             const DexInvokeRequest& request,
                                             DexResult& result, bool& handled);
+    core::Status dispatchJavaReflectionSemantics(const DexMethodReference& reference,
+                                                 const DexInvokeRequest& request,
+                                                 DexResult& result, bool& handled);
     core::Status dispatchJavaCoreSemantics(const DexMethodReference& reference,
                                            const DexInvokeRequest& request,
                                            DexResult& result, bool& handled);
@@ -350,6 +371,12 @@ private:
     core::Status dispatchJavaSystemSemantics(const DexMethodReference& reference,
                                              const DexInvokeRequest& request,
                                              DexResult& result, bool& handled);
+    core::Status dispatchJavaIoSemantics(const DexMethodReference& reference,
+                                         const DexInvokeRequest& request,
+                                         DexResult& result, bool& handled);
+    core::Status dispatchJavaBitSetSemantics(const DexMethodReference& reference,
+                                             const DexInvokeRequest& request,
+                                             DexResult& result, bool& handled);
     core::Status dispatchKotlinSemantics(const DexMethodReference& reference,
                                          const DexInvokeRequest& request,
                                          DexResult& result, bool& handled);
@@ -359,6 +386,11 @@ private:
     core::Status dispatchAndroidTextSemantics(const DexMethodReference& reference,
                                               const DexInvokeRequest& request,
                                               DexResult& result, bool& handled);
+    core::Status dispatchAndroidTypedValueSemantics(const DexMethodReference& reference,
+                                                    const DexInvokeRequest& request,
+                                                    DexResult& result, bool& handled);
+    core::Status populateTypedValue(AndroidObjectHandle typedValue,
+                                    uint32_t resourceID, bool resolveReferences);
     core::Status dispatchAndroidContentSemantics(const DexMethodReference& reference,
                                                  const DexInvokeRequest& request,
                                                  DexResult& result, bool& handled);
@@ -377,6 +409,9 @@ private:
     core::Status dispatchAndroidWebkitSemantics(const DexMethodReference& reference,
                                                 const DexInvokeRequest& request,
                                                 DexResult& result, bool& handled);
+    core::Status dispatchAndroidViewCoreSemantics(const DexMethodReference& reference,
+                                                  const DexInvokeRequest& request,
+                                                  DexResult& result, bool& handled);
     core::Status dispatchAndroidViewSemantics(const DexMethodReference& reference,
                                               const DexInvokeRequest& request,
                                               DexResult& result, bool& handled);
@@ -428,6 +463,8 @@ private:
     AndroidObjectHandle defaultLocaleHandle_ = 0;
     AndroidObjectHandle localeListHandle_ = 0;
     AndroidObjectHandle resourcesHandle_ = 0;
+    AndroidObjectHandle systemResourcesHandle_ = 0;
+    AndroidObjectHandle displayMetricsHandle_ = 0;
     AndroidObjectHandle configurationHandle_ = 0;
     AndroidObjectHandle runtimeHandle_ = 0;
     std::unordered_map<std::string, AndroidObjectHandle> systemServiceHandles_;

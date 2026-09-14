@@ -2,6 +2,7 @@
 #include "../../../core/AndroidExecutionInternal.h"
 
 #include <algorithm>
+#include <filesystem>
 
 namespace mosaic::android {
 using namespace execution_detail;
@@ -12,6 +13,51 @@ core::Status AndroidExecutionContext::dispatchAndroidOsSemantics(
     DexResult& result,
     bool& handled) {
     handled = false;
+
+    if (reference.classDescriptor == "Landroid/os/Environment;") {
+        if (reference.name == "getExternalStorageDirectory" &&
+            reference.prototypeDescriptor == "()Ljava/io/File;" &&
+            request.argumentWords.empty()) {
+            AndroidObjectHandle file = 0;
+            auto status = allocateObject("Ljava/io/File;", file);
+            if (!status) return status;
+            auto* state = mutableObject(file);
+            if (state == nullptr) return invalid("Environment external storage File allocation lost state");
+            state->stringValue = "/storage/emulated/0";
+            result = {DexValueKind::ObjectReference, file};
+            handled = true;
+            return core::Status::ok();
+        }
+        if (reference.name == "getExternalStoragePublicDirectory" &&
+            reference.prototypeDescriptor == "(Ljava/lang/String;)Ljava/io/File;" &&
+            request.argumentWords.size() == 1) {
+            const auto* type = object(request.argumentWords[0]);
+            if (type == nullptr || type->kind != AndroidObjectKind::String)
+                return invalid("Environment.getExternalStoragePublicDirectory requires a String");
+            std::filesystem::path path("/storage/emulated/0");
+            path /= type->stringValue;
+            AndroidObjectHandle file = 0;
+            auto status = allocateObject("Ljava/io/File;", file);
+            if (!status) return status;
+            auto* state = mutableObject(file);
+            if (state == nullptr) return invalid("Environment public storage File allocation lost state");
+            state->stringValue = path.lexically_normal().generic_string();
+            result = {DexValueKind::ObjectReference, file};
+            handled = true;
+            return core::Status::ok();
+        }
+        if (reference.name == "getExternalStorageState" &&
+            reference.prototypeDescriptor == "()Ljava/lang/String;" &&
+            request.argumentWords.empty()) {
+            AndroidObjectHandle text = 0;
+            auto status = internString("mounted", text);
+            if (!status) return status;
+            result = {DexValueKind::ObjectReference, text};
+            handled = true;
+            return core::Status::ok();
+        }
+        return core::Status::ok();
+    }
 
     if (reference.classDescriptor == "Landroid/os/LocaleList;") {
         handled = true;

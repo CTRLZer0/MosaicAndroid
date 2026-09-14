@@ -45,6 +45,24 @@ core::Status AndroidExecutionContext::dispatchFramework(
 
     {
         bool handled = false;
+        auto status = dispatchAndroidGraphicsSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidPaintSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidBlendSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
         auto status = dispatchAndroidPackageSemantics(reference, request, result, handled);
         if (!status || handled) return status;
     }
@@ -52,6 +70,12 @@ core::Status AndroidExecutionContext::dispatchFramework(
     {
         bool handled = false;
         auto status = dispatchJavaArraySemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchJavaReflectionSemantics(reference, request, result, handled);
         if (!status || handled) return status;
     }
 
@@ -87,6 +111,18 @@ core::Status AndroidExecutionContext::dispatchFramework(
 
     {
         bool handled = false;
+        auto status = dispatchJavaIoSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchJavaBitSetSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
         auto status = dispatchKotlinSemantics(reference, request, result, handled);
         if (!status || handled) return status;
     }
@@ -105,6 +141,12 @@ core::Status AndroidExecutionContext::dispatchFramework(
 
     {
         bool handled = false;
+        auto status = dispatchAndroidTypedValueSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
         auto status = dispatchAndroidContentSemantics(reference, request, result, handled);
         if (!status || handled) return status;
     }
@@ -112,6 +154,12 @@ core::Status AndroidExecutionContext::dispatchFramework(
     {
         bool handled = false;
         auto status = dispatchAndroidResourceSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidViewCoreSemantics(reference, request, result, handled);
         if (!status || handled) return status;
     }
 
