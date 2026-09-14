@@ -408,6 +408,7 @@ private:
     std::unordered_map<AndroidObjectHandle, std::shared_ptr<AndroidNativeWindow>> surfaceWindows_;
     AndroidObjectHandle contentViewHandle_ = 0;
     AndroidObjectHandle applicationHandle_ = 0;
+    AndroidObjectHandle pendingExceptionHandle_ = 0;
     bool applicationInitialized_ = false;
     bool applicationInitializing_ = false;
     AndroidObjectHandle mainLooperHandle_ = 0;

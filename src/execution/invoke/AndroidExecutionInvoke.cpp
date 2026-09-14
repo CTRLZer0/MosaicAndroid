@@ -20,6 +20,16 @@ public:
         return context_.dispatchInvoke(callerDex_, request, depth_ + 1, result);
     }
 
+    bool takePendingException(DexRegister& result) override {
+        if (context_.pendingExceptionHandle_ == 0) {
+            result = 0;
+            return false;
+        }
+        result = context_.pendingExceptionHandle_;
+        context_.pendingExceptionHandle_ = 0;
+        return true;
+    }
+
     core::Status loadString(const DexStringRequest& request,
                             DexRegister& result) override {
         AndroidObjectHandle handle = 0;
@@ -276,6 +286,16 @@ core::Status AndroidExecutionContext::executeDefinedMethodInternal(
             status.code,
             "Android DEX method " + method.classDescriptor + "->" + method.name +
                 method.prototypeDescriptor + ": " + status.message);
+    }
+    if (outcome.exit == DexInterpreterExit::Threw) {
+        if (outcome.result.kind != DexValueKind::ObjectReference || outcome.result.bits == 0)
+            return invalid("Android interpreted method produced an invalid Java exception");
+        if (pendingExceptionHandle_ != 0)
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "Android pending Java exception was not consumed before unwind");
+        pendingExceptionHandle_ = static_cast<AndroidObjectHandle>(outcome.result.bits);
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "Android Java exception escaped interpreted method");
     }
     if (outcome.exit != DexInterpreterExit::Returned) {
         return core::Status::error(core::StatusCode::InternalError,

@@ -276,9 +276,7 @@ core::Status dispatchInvoke(DexInterpreterDelegate* delegate,
     request.dexPc = pc;
     request.argumentWords = arguments;
     result = {};
-    auto status = delegate->invoke(request, result);
-    if (!status) markRuntimeError(out, pc, opcode);
-    return status;
+    return delegate->invoke(request, result);
 }
 
 core::Status dispatchString(DexInterpreterDelegate* delegate,
@@ -643,6 +641,48 @@ core::Status interpretDexCode(const DexCodeItemView& code,
 
     std::optional<DexResult> pendingInvokeResult;
     uint32_t pendingResultPc = std::numeric_limits<uint32_t>::max();
+    std::optional<DexRegister> pendingException;
+    uint32_t pendingExceptionPc = std::numeric_limits<uint32_t>::max();
+
+    auto routeException = [&](DexRegister exception, uint32_t throwingPc,
+                              uint8_t throwingOpcode, bool& caught) -> core::Status {
+        caught = false;
+        for (const auto& block : code.tryBlocks) {
+            const uint64_t end = static_cast<uint64_t>(block.startAddress) +
+                                 block.instructionCount;
+            if (throwingPc < block.startAddress || throwingPc >= end) continue;
+            for (const auto& handler : block.handlers) {
+                bool matches = handler.typeIndex == kDexCatchAllTypeIndex;
+                if (!matches) {
+                    if (delegate == nullptr)
+                        return missingDelegate(out, throwingPc, throwingOpcode,
+                                               "DEX typed catch requires a runtime delegate");
+                    auto status = delegate->isInstanceOf(
+                        DexTypeRequest{handler.typeIndex, throwingPc}, exception, matches);
+                    if (!status) {
+                        markRuntimeError(out, throwingPc, throwingOpcode);
+                        return status;
+                    }
+                }
+                if (!matches) continue;
+                if (handler.address >= code.instructions.size())
+                    return invalidInstruction(out, throwingPc, throwingOpcode,
+                                              "DEX catch handler target exceeds method code");
+                pendingException = exception;
+                pendingExceptionPc = handler.address;
+                pendingInvokeResult.reset();
+                pendingResultPc = std::numeric_limits<uint32_t>::max();
+                frame.dexPc = handler.address;
+                caught = true;
+                return core::Status::ok();
+            }
+        }
+        out.exit = DexInterpreterExit::Threw;
+        out.result = {DexValueKind::ObjectReference, exception};
+        out.dexPc = throwingPc;
+        out.opcode = throwingOpcode;
+        return core::Status::ok();
+    };
 
     for (uint64_t step = 0; step < maxSteps; ++step) {
         const uint32_t pc = frame.dexPc;
@@ -655,6 +695,10 @@ core::Status interpretDexCode(const DexCodeItemView& code,
         const uint8_t opcode = static_cast<uint8_t>(first & 0xffu);
         out.dexPc = pc;
         out.opcode = opcode;
+        if (pendingException.has_value() && pc == pendingExceptionPc && opcode != 0x0d) {
+            return invalidInstruction(out, pc, opcode,
+                                      "DEX catch handler must begin with move-exception");
+        }
 
         switch (opcode) {
             case 0x00: {
@@ -745,6 +789,20 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 }
                 pendingInvokeResult.reset();
                 pendingResultPc = std::numeric_limits<uint32_t>::max();
+                frame.dexPc = pc + 1;
+                break;
+            }
+            case 0x0d: {  // move-exception vAA (11x)
+                const uint32_t dst = first >> 8u;
+                if (!validRegister(frame, dst))
+                    return invalidInstruction(out, pc, opcode,
+                                              "DEX move-exception register exceeds frame");
+                if (!pendingException.has_value() || pendingExceptionPc != pc)
+                    return invalidInstruction(out, pc, opcode,
+                                              "DEX move-exception is not at an active catch handler");
+                frame.registers[dst] = *pendingException;
+                pendingException.reset();
+                pendingExceptionPc = std::numeric_limits<uint32_t>::max();
                 frame.dexPc = pc + 1;
                 break;
             }
@@ -1174,6 +1232,23 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = pc + 3;
                 break;
             }
+            case 0x27: {  // throw vAA (11x)
+                const uint32_t objectReg = first >> 8u;
+                if (!validRegister(frame, objectReg))
+                    return invalidInstruction(out, pc, opcode,
+                                              "DEX throw register exceeds frame");
+                const DexRegister exception = frame.registers[objectReg];
+                if (exception == 0) {
+                    markRuntimeError(out, pc, opcode);
+                    return core::Status::error(core::StatusCode::InvalidArgument,
+                                               "DEX throw null requires NullPointerException materialization");
+                }
+                bool caught = false;
+                auto status = routeException(exception, pc, opcode, caught);
+                if (!status) return status;
+                if (!caught) return core::Status::ok();
+                break;
+            }
             case 0x28: {
                 const int32_t delta = static_cast<int8_t>(first >> 8u);
                 uint32_t target = 0;
@@ -1455,7 +1530,19 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                                              code.instructions[pc + 1],
                                              std::span<const DexRegister>(arguments.data(), argumentCount),
                                              result, out);
-                if (!status) return status;
+                if (!status) {
+                    if (delegate == nullptr) return status;
+                    DexRegister exception = 0;
+                    if (delegate->takePendingException(exception)) {
+                        bool caught = false;
+                        auto routeStatus = routeException(exception, pc, opcode, caught);
+                        if (!routeStatus) return routeStatus;
+                        if (!caught) return core::Status::ok();
+                        break;
+                    }
+                    markRuntimeError(out, pc, opcode);
+                    return status;
+                }
                 frame.dexPc = pc + 3;
                 if (result.kind != DexValueKind::Void) {
                     pendingInvokeResult = result;
@@ -1489,7 +1576,19 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 auto status = dispatchInvoke(delegate, opcode, pc,
                                              code.instructions[pc + 1], arguments,
                                              result, out);
-                if (!status) return status;
+                if (!status) {
+                    if (delegate == nullptr) return status;
+                    DexRegister exception = 0;
+                    if (delegate->takePendingException(exception)) {
+                        bool caught = false;
+                        auto routeStatus = routeException(exception, pc, opcode, caught);
+                        if (!routeStatus) return routeStatus;
+                        if (!caught) return core::Status::ok();
+                        break;
+                    }
+                    markRuntimeError(out, pc, opcode);
+                    return status;
+                }
                 frame.dexPc = pc + 3;
                 if (result.kind != DexValueKind::Void) {
                     pendingInvokeResult = result;

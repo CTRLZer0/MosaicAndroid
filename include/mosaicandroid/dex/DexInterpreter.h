@@ -110,6 +110,13 @@ public:
     virtual core::Status invoke(const DexInvokeRequest& request,
                                 DexResult& result) = 0;
 
+    /// Returns and clears a Java exception raised by the immediately preceding
+    /// delegated operation. Internal/runtime failures must return false here.
+    virtual bool takePendingException(DexRegister& result) {
+        result = 0;
+        return false;
+    }
+
     virtual core::Status loadString(const DexStringRequest&,
                                     DexRegister&) {
         return core::Status::error(core::StatusCode::Unsupported,
@@ -189,6 +196,7 @@ public:
 
 enum class DexInterpreterExit : uint8_t {
     Returned,
+    Threw,
     UnhandledOpcode,
     InvalidInstruction,
     RuntimeError,
