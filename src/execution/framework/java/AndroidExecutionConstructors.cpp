@@ -1,0 +1,181 @@
+/* MosaicAndroid execution: constructor semantics. */
+#include <mosaicandroid/execution/AndroidExecution.h>
+#include "../../core/AndroidExecutionInternal.h"
+
+#include <algorithm>
+
+namespace mosaic::android {
+using namespace execution_detail;
+
+core::Status AndroidExecutionContext::dispatchConstructorSemantics(
+    const DexMethodReference& reference, const DexInvokeRequest& request,
+    DexResult& result, bool& handled) {
+    handled = false;
+    if (reference.name != "<init>" || request.argumentWords.empty())
+        return core::Status::ok();
+    handled = true;
+
+        auto* receiver = mutableObject(request.argumentWords[0]);
+        if (receiver == nullptr) return invalid("Android constructor receiver is invalid");
+
+        if ((reference.classDescriptor == "Landroid/os/Bundle;" ||
+             reference.classDescriptor == "Landroid/os/BaseBundle;") &&
+            reference.prototypeDescriptor == "()V") {
+            receiver->kind = AndroidObjectKind::Bundle;
+            receiver->bundleValues.clear();
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (reference.classDescriptor == "Landroid/os/Bundle;" &&
+            reference.prototypeDescriptor == "(Landroid/os/Bundle;)V" &&
+            request.argumentWords.size() == 2) {
+            const auto* source = object(request.argumentWords[1]);
+            if (source == nullptr || source->kind != AndroidObjectKind::Bundle)
+                return invalid("Bundle(Bundle) source is invalid");
+            receiver->kind = AndroidObjectKind::Bundle;
+            receiver->bundleValues = source->bundleValues;
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (reference.classDescriptor == "Landroid/widget/TextView;" &&
+            reference.prototypeDescriptor == "(Landroid/content/Context;)V") {
+            if (request.argumentWords.size() != 2 || request.argumentWords[1] == 0)
+                return invalid("TextView(Context) requires a non-null Context");
+            receiver->kind = AndroidObjectKind::TextView;
+            receiver->contextHandle = request.argumentWords[1];
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (reference.classDescriptor == "Landroid/view/SurfaceView;" &&
+            reference.prototypeDescriptor == "(Landroid/content/Context;)V") {
+            if (request.argumentWords.size() != 2 || request.argumentWords[1] == 0)
+                return invalid("SurfaceView(Context) requires a non-null Context");
+            const auto* context = object(request.argumentWords[1]);
+            if (context == nullptr || context->kind != AndroidObjectKind::Activity)
+                return invalid("SurfaceView(Context) currently requires an Activity Context");
+            receiver->kind = AndroidObjectKind::SurfaceView;
+            receiver->contextHandle = request.argumentWords[1];
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (reference.classDescriptor == "Landroid/view/View;" &&
+            reference.prototypeDescriptor == "(Landroid/content/Context;)V") {
+            if (request.argumentWords.size() != 2 || request.argumentWords[1] == 0)
+                return invalid("View(Context) requires a non-null Context");
+            receiver->kind = AndroidObjectKind::View;
+            receiver->contextHandle = request.argumentWords[1];
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (reference.classDescriptor == "Ljava/util/concurrent/atomic/AtomicReference;" &&
+            (reference.prototypeDescriptor == "()V" ||
+             reference.prototypeDescriptor == "(Ljava/lang/Object;)V")) {
+            receiver->relatedHandle = request.argumentWords.size() > 1 ? request.argumentWords[1] : 0;
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (reference.classDescriptor == "Ljava/util/concurrent/atomic/AtomicInteger;" &&
+            (reference.prototypeDescriptor == "()V" || reference.prototypeDescriptor == "(I)V")) {
+            receiver->intValue = request.argumentWords.size() > 1
+                ? static_cast<int32_t>(request.argumentWords[1]) : 0;
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (reference.classDescriptor == "Ljava/util/Random;" &&
+            (reference.prototypeDescriptor == "()V" || reference.prototypeDescriptor == "(J)V")) {
+            constexpr uint64_t kMultiplier = 0x5deece66dULL;
+            constexpr uint64_t kMask = (1ULL << 48u) - 1u;
+            uint64_t seed = 0x4d6f73616963ULL ^ static_cast<uint64_t>(request.argumentWords[0]);
+            if (request.argumentWords.size() == 3) {
+                seed = static_cast<uint64_t>(request.argumentWords[1]) |
+                       (static_cast<uint64_t>(request.argumentWords[2]) << 32u);
+            }
+            receiver->longValue = (seed ^ kMultiplier) & kMask;
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if ((reference.classDescriptor == "Ljava/lang/ref/WeakReference;" ||
+             reference.classDescriptor == "Ljava/lang/ref/Reference;") &&
+            reference.prototypeDescriptor == "(Ljava/lang/Object;)V" &&
+            request.argumentWords.size() == 2) {
+            receiver->relatedHandle = request.argumentWords[1];
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (reference.classDescriptor == "Ljava/lang/Enum;" &&
+            reference.prototypeDescriptor == "(Ljava/lang/String;I)V" &&
+            request.argumentWords.size() == 3) {
+            const auto* name = object(request.argumentWords[1]);
+            if (name == nullptr || name->kind != AndroidObjectKind::String)
+                return invalid("java.lang.Enum constructor requires String name");
+            receiver->stringValue = name->stringValue;
+            receiver->intValue = static_cast<int32_t>(request.argumentWords[2]);
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (isJavaMapDescriptor(reference.classDescriptor) &&
+            (reference.prototypeDescriptor == "()V" ||
+             reference.prototypeDescriptor == "(I)V" ||
+             reference.prototypeDescriptor == "(IF)V")) {
+            receiver->objectMap.clear();
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (isJavaListDescriptor(reference.classDescriptor) &&
+            (reference.prototypeDescriptor == "()V" || reference.prototypeDescriptor == "(I)V")) {
+            receiver->objectList.clear();
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (isJavaListDescriptor(reference.classDescriptor) &&
+            reference.prototypeDescriptor == "(Ljava/util/Collection;)V" && request.argumentWords.size() == 2) {
+            const auto* source = object(request.argumentWords[1]);
+            if (source == nullptr) return invalid("java.util.List(Collection) source is invalid");
+            receiver->objectList = source->objectList;
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (isJavaSetDescriptor(reference.classDescriptor) && reference.prototypeDescriptor == "()V") {
+            receiver->objectList.clear();
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (isJavaSetDescriptor(reference.classDescriptor) &&
+            reference.prototypeDescriptor == "(Ljava/util/Collection;)V" && request.argumentWords.size() == 2) {
+            const auto* source = object(request.argumentWords[1]);
+            if (source == nullptr) return invalid("java.util.Set(Collection) source is invalid");
+            receiver->objectList.clear();
+            for (const auto value : source->objectList) {
+                if (std::find(receiver->objectList.begin(), receiver->objectList.end(), value) == receiver->objectList.end())
+                    receiver->objectList.push_back(value);
+            }
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (isJavaDequeDescriptor(reference.classDescriptor) &&
+            (reference.prototypeDescriptor == "()V" || reference.prototypeDescriptor == "(I)V")) {
+            receiver->objectList.clear();
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (isJavaDequeDescriptor(reference.classDescriptor) &&
+            reference.prototypeDescriptor == "(Ljava/util/Collection;)V" && request.argumentWords.size() == 2) {
+            const auto* source = object(request.argumentWords[1]);
+            if (source == nullptr) return invalid("java.util.ArrayDeque(Collection) source is invalid");
+            receiver->objectList = source->objectList;
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (reference.classDescriptor == "Ljava/lang/Object;" ||
+            reference.classDescriptor == "Landroid/content/ContextWrapper;" ||
+            reference.classDescriptor == "Landroid/view/ContextThemeWrapper;" ||
+            reference.classDescriptor == "Landroid/app/Activity;") {
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+
+    handled = false;
+    return core::Status::ok();
+}
+
+}  // namespace mosaic::android

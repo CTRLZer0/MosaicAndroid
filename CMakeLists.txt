@@ -31,6 +31,36 @@ endforeach()
 file(GLOB_RECURSE MOSAIC_ANDROID_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
 
+# Canonical public API lives under include/mosaicandroid/. During the migration
+# from the historical flat <mosaic/android/Foo.h> layout, generate compatibility
+# forwarders into the build tree instead of tracking duplicate headers in Git.
+option(MOSAIC_ANDROID_ENABLE_LEGACY_INCLUDES
+    "Generate build-tree compatibility headers for <mosaic/android/...>" ON)
+set(_mosaic_android_generated_include_dir
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/include")
+if(MOSAIC_ANDROID_ENABLE_LEGACY_INCLUDES)
+    set(_mosaic_android_legacy_include_dir
+        "${_mosaic_android_generated_include_dir}/mosaic/android")
+    file(REMOVE_RECURSE "${_mosaic_android_legacy_include_dir}")
+    file(MAKE_DIRECTORY "${_mosaic_android_legacy_include_dir}")
+    file(GLOB_RECURSE _mosaic_android_public_headers CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/mosaicandroid/*.h")
+    set(_mosaic_android_legacy_names)
+    foreach(_header IN LISTS _mosaic_android_public_headers)
+        get_filename_component(_header_name "${_header}" NAME)
+        list(FIND _mosaic_android_legacy_names "${_header_name}" _duplicate_index)
+        if(NOT _duplicate_index EQUAL -1)
+            message(FATAL_ERROR
+                "Cannot generate legacy MosaicAndroid include '${_header_name}': duplicate canonical basename")
+        endif()
+        list(APPEND _mosaic_android_legacy_names "${_header_name}")
+        file(RELATIVE_PATH _canonical_include
+            "${CMAKE_CURRENT_SOURCE_DIR}/include" "${_header}")
+        file(WRITE "${_mosaic_android_legacy_include_dir}/${_header_name}"
+            "#pragma once\n#include <${_canonical_include}>\n")
+    endforeach()
+endif()
+
 # Keep the portable runtime C/C++ only. Apple adapters may opt into Objective-C
 # without forcing non-Apple hosts to provide an Objective-C toolchain.
 if(APPLE)
@@ -48,7 +78,8 @@ add_library(mosaic_android STATIC ${MOSAIC_ANDROID_SOURCES})
 add_library(mosaic::android ALIAS mosaic_android)
 
 target_include_directories(mosaic_android PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<$<BOOL:${MOSAIC_ANDROID_ENABLE_LEGACY_INCLUDES}>:$<BUILD_INTERFACE:${_mosaic_android_generated_include_dir}>>)
 
 target_link_libraries(mosaic_android
     PUBLIC
