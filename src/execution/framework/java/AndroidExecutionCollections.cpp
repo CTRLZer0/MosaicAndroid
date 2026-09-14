@@ -11,25 +11,122 @@ core::Status AndroidExecutionContext::dispatchJavaCollectionSemantics(
     const DexMethodReference& reference, const DexInvokeRequest& request,
     DexResult& result, bool& handled) {
     handled = false;
-    if (!(isJavaMapDescriptor(reference.classDescriptor) ||
+    if (!(reference.classDescriptor == "Ljava/util/Collections;" ||
+          isJavaMapDescriptor(reference.classDescriptor) ||
           isJavaListDescriptor(reference.classDescriptor) ||
           isJavaSetDescriptor(reference.classDescriptor) ||
           isJavaDequeDescriptor(reference.classDescriptor) ||
-          isJavaIteratorDescriptor(reference.classDescriptor)))
+          isJavaIteratorDescriptor(reference.classDescriptor) ||
+          reference.classDescriptor == "Ljava/util/Map$Entry;"))
         return core::Status::ok();
     handled = true;
 
+    auto refreshMapView = [&](AndroidObjectInfo& view) -> core::Status {
+        if (view.relatedHandle == 0 ||
+            (view.stringValue != "map-values" && view.stringValue != "map-keys"))
+            return core::Status::ok();
+        const auto* owner = object(view.relatedHandle);
+        if (owner == nullptr || !isJavaMapDescriptor(owner->classDescriptor))
+            return invalid("java.util.Map view lost backing Map");
+        view.objectList.clear();
+        view.objectList.reserve(owner->objectMap.size());
+        auto append = [&](AndroidObjectHandle key) {
+            if (view.stringValue == "map-keys") view.objectList.push_back(key);
+            else if (auto found = owner->objectMap.find(key); found != owner->objectMap.end())
+                view.objectList.push_back(found->second);
+        };
+        for (const auto key : owner->objectList)
+            if (owner->objectMap.contains(key)) append(key);
+        for (const auto& [key, value] : owner->objectMap) {
+            (void)value;
+            if (std::find(owner->objectList.begin(), owner->objectList.end(), key) == owner->objectList.end())
+                append(key);
+        }
+        return core::Status::ok();
+    };
+
+    if (reference.classDescriptor == "Ljava/util/Collections;" && request.argumentWords.empty()) {
+        const char* descriptor = nullptr;
+        if (reference.name == "emptyList" && reference.prototypeDescriptor == "()Ljava/util/List;")
+            descriptor = "Ljava/util/List;";
+        else if (reference.name == "emptySet" && reference.prototypeDescriptor == "()Ljava/util/Set;")
+            descriptor = "Ljava/util/Set;";
+        else if (reference.name == "emptyMap" && reference.prototypeDescriptor == "()Ljava/util/Map;")
+            descriptor = "Ljava/util/HashMap;";
+        if (descriptor != nullptr) {
+            AndroidObjectHandle handle = 0;
+            auto status = allocateObject(descriptor, handle);
+            if (!status) return status;
+            result = {DexValueKind::ObjectReference, handle};
+            return core::Status::ok();
+        }
+    }
+
+    if (reference.classDescriptor == "Ljava/util/Collections;" &&
+        (reference.name == "singleton" || reference.name == "singletonList") &&
+        request.argumentWords.size() == 1) {
+        const bool set = reference.name == "singleton" &&
+            reference.prototypeDescriptor == "(Ljava/lang/Object;)Ljava/util/Set;";
+        const bool list = reference.name == "singletonList" &&
+            reference.prototypeDescriptor == "(Ljava/lang/Object;)Ljava/util/List;";
+        if (set || list) {
+            AndroidObjectHandle handle = 0;
+            auto status = allocateObject(set ? "Ljava/util/Set;" : "Ljava/util/List;", handle);
+            if (!status) return status;
+            auto* collection = mutableObject(handle);
+            if (collection == nullptr) return invalid("Collections singleton allocation lost state");
+            collection->objectList = {request.argumentWords[0]};
+            result = {DexValueKind::ObjectReference, handle};
+            return core::Status::ok();
+        }
+    }
+
+    if (reference.classDescriptor == "Ljava/util/Collections;" &&
+        reference.name == "synchronizedMap" &&
+        reference.prototypeDescriptor == "(Ljava/util/Map;)Ljava/util/Map;" &&
+        request.argumentWords.size() == 1) {
+        const auto* source = object(request.argumentWords[0]);
+        if (source == nullptr || !isJavaMapDescriptor(source->classDescriptor))
+            return invalid("Collections.synchronizedMap requires a valid Map");
+        AndroidObjectHandle wrapper = 0;
+        auto status = allocateObject("Ljava/util/Collections$SynchronizedMap;", wrapper);
+        if (!status) return status;
+        auto* proxy = mutableObject(wrapper);
+        if (proxy == nullptr) return invalid("synchronizedMap wrapper allocation lost state");
+        proxy->relatedHandle = request.argumentWords[0];
+        result.kind = DexValueKind::ObjectReference;
+        result.bits = wrapper;
+        return core::Status::ok();
+    }
+
     if (isJavaMapDescriptor(reference.classDescriptor) && !request.argumentWords.empty()) {
-        auto* map = mutableObject(request.argumentWords[0]);
-        if (map == nullptr) return invalid("java.util.Map receiver is invalid");
+        auto* receiverMap = mutableObject(request.argumentWords[0]);
+        if (receiverMap == nullptr) return invalid("java.util.Map receiver is invalid");
+        AndroidObjectHandle mapHandle = request.argumentWords[0];
+        if (receiverMap->classDescriptor == "Ljava/util/Collections$SynchronizedMap;") {
+            mapHandle = receiverMap->relatedHandle;
+            if (mapHandle == 0) return invalid("synchronizedMap wrapper lost backing Map");
+        }
+        auto* map = mutableObject(mapHandle);
+        if (map == nullptr || !isJavaMapDescriptor(map->classDescriptor))
+            return invalid("java.util.Map backing storage is invalid");
         if (reference.name == "put" &&
             reference.prototypeDescriptor == "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;" &&
             request.argumentWords.size() == 3) {
             const AndroidObjectHandle key = request.argumentWords[1];
             const AndroidObjectHandle value = request.argumentWords[2];
             AndroidObjectHandle previous = 0;
-            if (auto found = map->objectMap.find(key); found != map->objectMap.end()) previous = found->second;
+            const auto found = map->objectMap.find(key);
+            if (found != map->objectMap.end()) previous = found->second;
+            else map->objectList.push_back(key);
             map->objectMap[key] = value;
+            if (map->mapAccessOrder && found != map->objectMap.end()) {
+                const auto order = std::find(map->objectList.begin(), map->objectList.end(), key);
+                if (order != map->objectList.end()) {
+                    map->objectList.erase(order);
+                    map->objectList.push_back(key);
+                }
+            }
             result.kind = DexValueKind::ObjectReference;
             result.bits = previous;
             return core::Status::ok();
@@ -41,7 +138,17 @@ core::Status AndroidExecutionContext::dispatchJavaCollectionSemantics(
             AndroidObjectHandle value = 0;
             if (auto found = map->objectMap.find(key); found != map->objectMap.end()) {
                 value = found->second;
-                if (reference.name == "remove") map->objectMap.erase(found);
+                if (reference.name == "remove") {
+                    map->objectMap.erase(found);
+                    const auto order = std::find(map->objectList.begin(), map->objectList.end(), key);
+                    if (order != map->objectList.end()) map->objectList.erase(order);
+                } else if (map->mapAccessOrder) {
+                    const auto order = std::find(map->objectList.begin(), map->objectList.end(), key);
+                    if (order != map->objectList.end()) {
+                        map->objectList.erase(order);
+                        map->objectList.push_back(key);
+                    }
+                }
             }
             result.kind = DexValueKind::ObjectReference;
             result.bits = value;
@@ -66,7 +173,106 @@ core::Status AndroidExecutionContext::dispatchJavaCollectionSemantics(
         }
         if (reference.name == "clear" && reference.prototypeDescriptor == "()V") {
             map->objectMap.clear();
+            map->objectList.clear();
             result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (reference.name == "putAll" &&
+            reference.prototypeDescriptor == "(Ljava/util/Map;)V" &&
+            request.argumentWords.size() == 2) {
+            const auto* source = object(request.argumentWords[1]);
+            if (source == nullptr) return invalid("java.util.Map.putAll source is invalid");
+            auto insert = [&](AndroidObjectHandle key, AndroidObjectHandle value) {
+                if (!map->objectMap.contains(key)) map->objectList.push_back(key);
+                map->objectMap[key] = value;
+            };
+            for (const auto key : source->objectList) {
+                if (auto found = source->objectMap.find(key); found != source->objectMap.end())
+                    insert(key, found->second);
+            }
+            for (const auto& [key, value] : source->objectMap)
+                if (std::find(source->objectList.begin(), source->objectList.end(), key) == source->objectList.end())
+                    insert(key, value);
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if ((reference.name == "values" &&
+             reference.prototypeDescriptor == "()Ljava/util/Collection;") ||
+            (reference.name == "keySet" &&
+             reference.prototypeDescriptor == "()Ljava/util/Set;")) {
+            const bool keys = reference.name == "keySet";
+            AndroidObjectHandle viewHandle = 0;
+            auto status = allocateObject(keys ? "Ljava/util/Set;" : "Ljava/util/Collection;", viewHandle);
+            if (!status) return status;
+            auto* view = mutableObject(viewHandle);
+            if (view == nullptr) return invalid("Map view allocation lost state");
+            view->relatedHandle = mapHandle;
+            view->stringValue = keys ? "map-keys" : "map-values";
+            status = refreshMapView(*view);
+            if (!status) return status;
+            result = {DexValueKind::ObjectReference, viewHandle};
+            return core::Status::ok();
+        }
+        if (reference.name == "entrySet" &&
+            reference.prototypeDescriptor == "()Ljava/util/Set;") {
+            AndroidObjectHandle setHandle = 0;
+            auto status = allocateObject("Ljava/util/Set;", setHandle);
+            if (!status) return status;
+            auto* set = mutableObject(setHandle);
+            if (set == nullptr) return invalid("Map.entrySet allocation lost state");
+            set->relatedHandle = mapHandle;
+            set->objectList.reserve(map->objectMap.size());
+            auto appendEntry = [&](AndroidObjectHandle key, AndroidObjectHandle value) -> core::Status {
+                AndroidObjectHandle entryHandle = 0;
+                auto entryStatus = allocateObject("Ljava/util/Map$Entry;", entryHandle);
+                if (!entryStatus) return entryStatus;
+                auto* entry = mutableObject(entryHandle);
+                if (entry == nullptr) return invalid("Map.Entry allocation lost state");
+                entry->relatedHandle = mapHandle;
+                entry->objectList = {key, value};
+                set->objectList.push_back(entryHandle);
+                return core::Status::ok();
+            };
+            for (const auto key : map->objectList) {
+                if (auto found = map->objectMap.find(key); found != map->objectMap.end()) {
+                    status = appendEntry(key, found->second);
+                    if (!status) return status;
+                }
+            }
+            for (const auto& [key, value] : map->objectMap) {
+                if (std::find(map->objectList.begin(), map->objectList.end(), key) != map->objectList.end()) continue;
+                status = appendEntry(key, value);
+                if (!status) return status;
+            }
+            result.kind = DexValueKind::ObjectReference;
+            result.bits = setHandle;
+            return core::Status::ok();
+        }
+    }
+
+    if (reference.classDescriptor == "Ljava/util/Map$Entry;" && !request.argumentWords.empty()) {
+        auto* entry = mutableObject(request.argumentWords[0]);
+        if (entry == nullptr || entry->objectList.size() < 2)
+            return invalid("java.util.Map.Entry receiver is invalid");
+        if (reference.name == "getKey" && reference.prototypeDescriptor == "()Ljava/lang/Object;") {
+            result.kind = DexValueKind::ObjectReference;
+            result.bits = entry->objectList[0];
+            return core::Status::ok();
+        }
+        if (reference.name == "getValue" && reference.prototypeDescriptor == "()Ljava/lang/Object;") {
+            result.kind = DexValueKind::ObjectReference;
+            result.bits = entry->objectList[1];
+            return core::Status::ok();
+        }
+        if (reference.name == "setValue" &&
+            reference.prototypeDescriptor == "(Ljava/lang/Object;)Ljava/lang/Object;" &&
+            request.argumentWords.size() == 2) {
+            const auto previous = entry->objectList[1];
+            entry->objectList[1] = request.argumentWords[1];
+            if (auto* owner = mutableObject(entry->relatedHandle); owner != nullptr)
+                owner->objectMap[entry->objectList[0]] = request.argumentWords[1];
+            result.kind = DexValueKind::ObjectReference;
+            result.bits = previous;
             return core::Status::ok();
         }
     }
@@ -74,6 +280,8 @@ core::Status AndroidExecutionContext::dispatchJavaCollectionSemantics(
     if (isJavaListDescriptor(reference.classDescriptor) && !request.argumentWords.empty()) {
         auto* list = mutableObject(request.argumentWords[0]);
         if (list == nullptr) return invalid("java.util.List receiver is invalid");
+        auto viewStatus = refreshMapView(*list);
+        if (!viewStatus) return viewStatus;
         auto validIndex = [&](uint32_t index) { return index < list->objectList.size(); };
         auto validAddIndex = [&](uint32_t index) { return index <= list->objectList.size(); };
 
@@ -209,6 +417,52 @@ core::Status AndroidExecutionContext::dispatchJavaCollectionSemantics(
             result.bits = iterator;
             return core::Status::ok();
         }
+        if ((reference.name == "removeAll" || reference.name == "retainAll" ||
+             reference.name == "containsAll") &&
+            reference.prototypeDescriptor == "(Ljava/util/Collection;)Z" &&
+            request.argumentWords.size() == 2) {
+            const auto* source = object(request.argumentWords[1]);
+            if (source == nullptr) return invalid("java.util.Collection operation source is invalid");
+            auto contains = [&](AndroidObjectHandle value) {
+                return std::find(source->objectList.begin(), source->objectList.end(), value) != source->objectList.end();
+            };
+            if (reference.name == "containsAll") {
+                bool all = true;
+                for (const auto value : list->objectList) {
+                    if (!contains(value)) { all = false; break; }
+                }
+                result = {DexValueKind::Int32, all ? 1u : 0u};
+                return core::Status::ok();
+            }
+            bool changed = false;
+            if (list->relatedHandle != 0 &&
+                (list->stringValue == "map-values" || list->stringValue == "map-keys")) {
+                auto* owner = mutableObject(list->relatedHandle);
+                if (owner == nullptr || !isJavaMapDescriptor(owner->classDescriptor))
+                    return invalid("java.util.Map view lost backing Map");
+                for (auto it = owner->objectMap.begin(); it != owner->objectMap.end();) {
+                    const AndroidObjectHandle candidate = list->stringValue == "map-keys" ? it->first : it->second;
+                    const bool inSource = contains(candidate);
+                    const bool erase = reference.name == "removeAll" ? inSource : !inSource;
+                    if (!erase) { ++it; continue; }
+                    const auto key = it->first;
+                    it = owner->objectMap.erase(it);
+                    std::erase(owner->objectList, key);
+                    changed = true;
+                }
+                auto status = refreshMapView(*list);
+                if (!status) return status;
+            } else {
+                const auto before = list->objectList.size();
+                std::erase_if(list->objectList, [&](AndroidObjectHandle value) {
+                    const bool inSource = contains(value);
+                    return reference.name == "removeAll" ? inSource : !inSource;
+                });
+                changed = list->objectList.size() != before;
+            }
+            result = {DexValueKind::Int32, changed ? 1u : 0u};
+            return core::Status::ok();
+        }
         if ((reference.name == "addAll" &&
              reference.prototypeDescriptor == "(Ljava/util/Collection;)Z" &&
              request.argumentWords.size() == 2) ||
@@ -233,6 +487,8 @@ core::Status AndroidExecutionContext::dispatchJavaCollectionSemantics(
     if (isJavaSetDescriptor(reference.classDescriptor) && !request.argumentWords.empty()) {
         auto* set = mutableObject(request.argumentWords[0]);
         if (set == nullptr) return invalid("java.util.Set receiver is invalid");
+        auto viewStatus = refreshMapView(*set);
+        if (!viewStatus) return viewStatus;
         if (reference.name == "add" &&
             reference.prototypeDescriptor == "(Ljava/lang/Object;)Z" &&
             request.argumentWords.size() == 2) {

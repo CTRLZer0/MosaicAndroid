@@ -27,12 +27,14 @@ struct AndroidLaunchDescriptor {
     std::string packageName;
     std::string componentName;
     std::string targetActivity;
+    std::string applicationClass;
     std::string versionName;
     uint64_t versionCode = 0;
     uint32_t minSdk = 0;
     uint32_t targetSdk = 0;
     bool componentIsAlias = false;
     bool componentExported = false;
+    uint32_t activityConfigChanges = 0;
     bool hasNativeCode = false;
     ApkAbi nativeAbi = ApkAbi::Unknown;
     std::vector<std::string> dexEntries;

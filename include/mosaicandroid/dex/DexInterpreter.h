@@ -152,6 +152,14 @@ public:
         return core::Status::error(core::StatusCode::Unsupported,
                                    "DEX array length is not implemented by runtime delegate");
     }
+    virtual core::Status arrayElementKind(DexRegister, DexValueKind&) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "DEX array element kind is not implemented by runtime delegate");
+    }
+    virtual core::Status arrayElementWidth(DexRegister, uint32_t&) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "DEX array element width is not implemented by runtime delegate");
+    }
     virtual core::Status readArrayElement(DexRegister, uint32_t, DexResult&) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "DEX array reads are not implemented by runtime delegate");

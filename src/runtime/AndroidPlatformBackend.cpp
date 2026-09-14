@@ -234,6 +234,8 @@ core::Status MosaicAndroidBackend::create(MosaicAndroidBackendConfig config,
     // override the broader application home without a second path engine.
     vfs.mount(home, layout.home);
     vfs.mount(legacyHome, layout.home);
+    vfs.mount(home + "/shared_prefs", layout.preferences);
+    vfs.mount(legacyHome + "/shared_prefs", layout.preferences);
     vfs.mount(home + "/cache", layout.caches);
     vfs.mount(legacyHome + "/cache", layout.caches);
     vfs.mount(deviceProtected, deviceProtectedHost.string());

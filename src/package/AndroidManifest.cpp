@@ -258,6 +258,7 @@ struct ComponentCandidate {
     bool alias = false;
     bool exported = false;
     bool launcher = false;
+    uint32_t configChanges = 0;
     std::string name;
     std::string target;
 };
@@ -337,6 +338,9 @@ core::Status parseStartElement(std::span<const uint8_t> document, size_t chunkOf
         component.depth = depth;
         component.alias = *elementName == "activity-alias";
         component.exported = boolAttribute(findAttribute(attributes, "exported"));
+        if (const auto value = integerAttribute(findAttribute(attributes, "configChanges"));
+            value && *value <= std::numeric_limits<uint32_t>::max())
+            component.configChanges = static_cast<uint32_t>(*value);
         if (const auto* name = findAttribute(attributes, "name")) component.name = name->value;
         if (const auto* target = findAttribute(attributes, "targetActivity")) component.target = target->value;
     } else if (*elementName == "intent-filter" && component.active) {
@@ -370,6 +374,7 @@ void closeElement(std::string_view elementName, size_t depth,
             out.launchTargetActivity = component.target;
             out.launchIsAlias = component.alias;
             out.launchActivityExported = component.exported;
+            out.launchActivityConfigChanges = component.configChanges;
         }
         component = {};
         filter = {};

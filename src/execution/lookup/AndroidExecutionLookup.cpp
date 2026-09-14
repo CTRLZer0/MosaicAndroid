@@ -9,10 +9,37 @@
  * - 2026-09-01: expose application class/method lookup without APK re-read.
  */
 #include <mosaicandroid/execution/AndroidExecution.h>
+
+#include <array>
+#include <span>
 #include "../core/AndroidExecutionInternal.h"
 
 namespace mosaic::android {
 using namespace execution_detail;
+
+namespace {
+
+std::span<const std::string_view> frameworkDirectSupertypes(std::string_view descriptor) {
+    using namespace std::literals;
+    static constexpr std::array activity{"Landroid/view/ContextThemeWrapper;"sv};
+    static constexpr std::array application{"Landroid/content/ContextWrapper;"sv};
+    static constexpr std::array contextThemeWrapper{"Landroid/content/ContextWrapper;"sv};
+    static constexpr std::array contextWrapper{"Landroid/content/Context;"sv};
+    static constexpr std::array textView{"Landroid/view/View;"sv};
+    static constexpr std::array surfaceView{"Landroid/view/View;"sv};
+    static constexpr std::array string{"Ljava/lang/Object;"sv, "Ljava/lang/CharSequence;"sv};
+    static constexpr std::array<std::string_view, 0> empty{};
+    if (descriptor == "Landroid/app/Activity;") return activity;
+    if (descriptor == "Landroid/app/Application;") return application;
+    if (descriptor == "Landroid/view/ContextThemeWrapper;") return contextThemeWrapper;
+    if (descriptor == "Landroid/content/ContextWrapper;") return contextWrapper;
+    if (descriptor == "Landroid/widget/TextView;") return textView;
+    if (descriptor == "Landroid/view/SurfaceView;") return surfaceView;
+    if (descriptor == "Ljava/lang/String;") return string;
+    return empty;
+}
+
+}  // namespace
 
 core::Status AndroidExecutionContext::resolveApplicationClass(
     std::string_view classDescriptor,
@@ -121,6 +148,54 @@ core::Status AndroidExecutionContext::resolveVirtualTarget(
     }
 
     return unsupported("Android virtual dispatch exceeded class hierarchy limit");
+}
+
+
+core::Status AndroidExecutionContext::isDescriptorAssignableFrom(
+    std::string_view targetDescriptor,
+    std::string_view sourceDescriptor,
+    bool& out) const {
+    out = false;
+    if (targetDescriptor.empty() || sourceDescriptor.empty())
+        return invalid("Android assignability check received an empty descriptor");
+    if (targetDescriptor == sourceDescriptor || targetDescriptor == "Ljava/lang/Object;") {
+        out = true;
+        return core::Status::ok();
+    }
+    if (sourceDescriptor.front() == '[' || targetDescriptor.front() == '[') {
+        out = sourceDescriptor == targetDescriptor;
+        return core::Status::ok();
+    }
+
+    std::vector<std::string> pending;
+    pending.emplace_back(sourceDescriptor);
+    std::unordered_set<std::string> visited;
+    for (uint32_t steps = 0; !pending.empty() && steps < 4096u; ++steps) {
+        std::string current = std::move(pending.back());
+        pending.pop_back();
+        if (!visited.insert(current).second) continue;
+        if (current == targetDescriptor) {
+            out = true;
+            return core::Status::ok();
+        }
+        const LoadedDex* owner = nullptr;
+        DexClassDefinition definition;
+        auto status = findAppClass(current, owner, definition);
+        if (!status) {
+            if (status.code != core::StatusCode::NotFound) return status;
+            for (const auto supertype : frameworkDirectSupertypes(current))
+                pending.emplace_back(supertype);
+            continue;
+        }
+        if (!definition.superclassDescriptor.empty())
+            pending.push_back(definition.superclassDescriptor);
+        for (const auto& interfaceDescriptor : definition.interfaceDescriptors)
+            pending.push_back(interfaceDescriptor);
+    }
+    if (!pending.empty())
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "Android assignability graph exceeds safety limit");
+    return core::Status::ok();
 }
 
 

@@ -49,6 +49,8 @@ inline AndroidObjectKind kindForDescriptor(std::string_view descriptor) noexcept
     if (descriptor == "Landroid/view/Surface;") return AndroidObjectKind::Surface;
     if (descriptor == "Landroid/view/View;") return AndroidObjectKind::View;
     if (descriptor == "Landroid/app/Activity;") return AndroidObjectKind::Activity;
+    if (descriptor == "Landroid/app/Application;") return AndroidObjectKind::Application;
+    if (descriptor == "Landroid/webkit/WebView;") return AndroidObjectKind::WebView;
     if (descriptor.starts_with("Landroid/widget/") || descriptor.starts_with("Landroid/view/"))
         return AndroidObjectKind::View;
     return AndroidObjectKind::Generic;
@@ -70,7 +72,7 @@ inline std::string layoutDescriptor(std::string_view tag) {
 
 inline bool isViewKind(AndroidObjectKind kind) noexcept {
     return kind == AndroidObjectKind::View || kind == AndroidObjectKind::TextView ||
-           kind == AndroidObjectKind::SurfaceView;
+           kind == AndroidObjectKind::SurfaceView || kind == AndroidObjectKind::WebView;
 }
 
 inline bool isJavaMapDescriptor(std::string_view descriptor) noexcept {
@@ -78,7 +80,8 @@ inline bool isJavaMapDescriptor(std::string_view descriptor) noexcept {
            descriptor == "Ljava/util/HashMap;" ||
            descriptor == "Ljava/util/LinkedHashMap;" ||
            descriptor == "Ljava/util/WeakHashMap;" ||
-           descriptor == "Ljava/util/TreeMap;";
+           descriptor == "Ljava/util/TreeMap;" ||
+           descriptor == "Ljava/util/Collections$SynchronizedMap;";
 }
 
 inline bool isJavaListDescriptor(std::string_view descriptor) noexcept {

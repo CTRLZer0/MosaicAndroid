@@ -38,6 +38,7 @@ struct AndroidManifestInfo {
     std::string launchTargetActivity;
     bool launchIsAlias = false;
     bool launchActivityExported = false;
+    uint32_t launchActivityConfigChanges = 0;
 };
 
 /// Parses Android's compiled binary XML representation. Text XML is rejected

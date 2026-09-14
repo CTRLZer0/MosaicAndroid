@@ -51,12 +51,16 @@ core::Status buildAndroidLaunchDescriptor(const std::filesystem::path& apkPath,
     out.targetActivity = resolveAndroidComponentName(
         manifest.packageName,
         manifest.launchTargetActivity.empty() ? manifest.launchActivity : manifest.launchTargetActivity);
+    out.applicationClass = manifest.applicationClass.empty()
+        ? std::string("android.app.Application")
+        : resolveAndroidComponentName(manifest.packageName, manifest.applicationClass);
     out.versionName = manifest.versionName;
     out.versionCode = manifest.versionCode;
     out.minSdk = manifest.minSdk;
     out.targetSdk = manifest.targetSdk;
     out.componentIsAlias = manifest.launchIsAlias;
     out.componentExported = manifest.launchActivityExported;
+    out.activityConfigChanges = manifest.launchActivityConfigChanges;
     out.hasNativeCode = hasNativeCode;
     out.nativeAbi = hasNativeCode ? ApkAbi::Arm64V8a : ApkAbi::Unknown;
     out.dexEntries = package.dexFiles;

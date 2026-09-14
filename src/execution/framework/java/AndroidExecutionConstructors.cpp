@@ -37,6 +37,19 @@ core::Status AndroidExecutionContext::dispatchConstructorSemantics(
             result.kind = DexValueKind::Void;
             return core::Status::ok();
         }
+        if (reference.classDescriptor == "Landroid/content/ComponentName;" &&
+            reference.prototypeDescriptor == "(Landroid/content/Context;Ljava/lang/Class;)V" &&
+            request.argumentWords.size() == 3) {
+            if (request.argumentWords[1] == 0)
+                return invalid("ComponentName(Context, Class) requires a non-null Context");
+            const auto* klass = object(request.argumentWords[2]);
+            if (klass == nullptr || klass->kind != AndroidObjectKind::Class)
+                return invalid("ComponentName(Context, Class) requires a java.lang.Class");
+            receiver->stringValue = config_.packageName;
+            receiver->textValue = klass->stringValue;
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
         if (reference.classDescriptor == "Landroid/widget/TextView;" &&
             reference.prototypeDescriptor == "(Landroid/content/Context;)V") {
             if (request.argumentWords.size() != 2 || request.argumentWords[1] == 0)
@@ -81,6 +94,12 @@ core::Status AndroidExecutionContext::dispatchConstructorSemantics(
             result.kind = DexValueKind::Void;
             return core::Status::ok();
         }
+        if (reference.classDescriptor == "Ljava/util/concurrent/atomic/AtomicBoolean;" &&
+            (reference.prototypeDescriptor == "()V" || reference.prototypeDescriptor == "(Z)V")) {
+            receiver->intValue = request.argumentWords.size() > 1 && request.argumentWords[1] != 0 ? 1 : 0;
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
         if (reference.classDescriptor == "Ljava/util/Random;" &&
             (reference.prototypeDescriptor == "()V" || reference.prototypeDescriptor == "(J)V")) {
             constexpr uint64_t kMultiplier = 0x5deece66dULL;
@@ -116,8 +135,13 @@ core::Status AndroidExecutionContext::dispatchConstructorSemantics(
         if (isJavaMapDescriptor(reference.classDescriptor) &&
             (reference.prototypeDescriptor == "()V" ||
              reference.prototypeDescriptor == "(I)V" ||
-             reference.prototypeDescriptor == "(IF)V")) {
+             reference.prototypeDescriptor == "(IF)V" ||
+             reference.prototypeDescriptor == "(IFZ)V")) {
             receiver->objectMap.clear();
+            receiver->objectList.clear();
+            receiver->mapAccessOrder = reference.prototypeDescriptor == "(IFZ)V" &&
+                                       request.argumentWords.size() == 4 &&
+                                       request.argumentWords[3] != 0;
             result.kind = DexValueKind::Void;
             return core::Status::ok();
         }
@@ -169,7 +193,9 @@ core::Status AndroidExecutionContext::dispatchConstructorSemantics(
         if (reference.classDescriptor == "Ljava/lang/Object;" ||
             reference.classDescriptor == "Landroid/content/ContextWrapper;" ||
             reference.classDescriptor == "Landroid/view/ContextThemeWrapper;" ||
-            reference.classDescriptor == "Landroid/app/Activity;") {
+            reference.classDescriptor == "Landroid/app/Activity;" ||
+            reference.classDescriptor == "Landroid/app/Application;" ||
+            reference.classDescriptor == "Landroid/app/Fragment;") {
             result.kind = DexValueKind::Void;
             return core::Status::ok();
         }

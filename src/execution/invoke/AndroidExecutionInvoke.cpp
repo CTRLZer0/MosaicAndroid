@@ -78,6 +78,12 @@ public:
     core::Status arrayLength(DexRegister array, uint32_t& result) override {
         return context_.arrayLength(array, result);
     }
+    core::Status arrayElementKind(DexRegister array, DexValueKind& result) override {
+        return context_.arrayElementKind(array, result);
+    }
+    core::Status arrayElementWidth(DexRegister array, uint32_t& result) override {
+        return context_.arrayElementWidth(array, result);
+    }
     core::Status readArrayElement(DexRegister array, uint32_t index, DexResult& result) override {
         return context_.readArrayElement(array, index, result);
     }
@@ -128,6 +134,63 @@ core::Status AndroidExecutionContext::dispatchInvoke(const LoadedDex& callerDex,
             if (request.argumentWords[0] == 0) {
                 return invalid("Android virtual/interface invoke has null receiver at dex pc " +
                                std::to_string(request.dexPc) + ": " + methodIdentity(reference));
+            }
+            if (const auto* receiver = object(request.argumentWords[0]);
+                receiver != nullptr && receiver->kind == AndroidObjectKind::Annotation &&
+                request.argumentWords.size() == 1) {
+                if (auto found = receiver->bundleValues.find(reference.name);
+                    found != receiver->bundleValues.end()) {
+                    result = found->second;
+                    return core::Status::ok();
+                }
+            }
+            if (auto* receiver = mutableObject(request.argumentWords[0]);
+                receiver != nullptr && receiver->kind == AndroidObjectKind::KotlinLazy) {
+                if (reference.name == "isInitialized" &&
+                    reference.prototypeDescriptor == "()Z" && request.argumentWords.size() == 1) {
+                    result.kind = DexValueKind::Int32;
+                    result.bits = receiver->intValue != 0 ? 1u : 0u;
+                    return core::Status::ok();
+                }
+                if (reference.name == "getValue" &&
+                    reference.prototypeDescriptor == "()Ljava/lang/Object;" &&
+                    request.argumentWords.size() == 1) {
+                    if (receiver->intValue == 0) {
+                        const AndroidObjectHandle initializer = receiver->relatedHandle;
+                        if (initializer == 0 || object(initializer) == nullptr)
+                            return invalid("Kotlin Lazy lost its initializer");
+                        const LoadedDex* initializerDex = nullptr;
+                        DexMethodDefinition initializerMethod;
+                        std::string frameworkClass;
+                        status = resolveVirtualTarget(initializer, "invoke", "()Ljava/lang/Object;",
+                                                      initializerDex, initializerMethod, frameworkClass);
+                        if (!status) return status;
+                        DexResult value;
+                        if (initializerDex != nullptr) {
+                            const DexRegister incoming[] = {initializer};
+                            status = executeDefinedMethodInternal(*initializerDex, initializerMethod,
+                                                                 incoming, depth, value);
+                        } else {
+                            DexMethodReference invokeReference;
+                            invokeReference.classDescriptor = frameworkClass.empty()
+                                ? "Lkotlin/jvm/functions/Function0;" : frameworkClass;
+                            invokeReference.name = "invoke";
+                            invokeReference.prototypeDescriptor = "()Ljava/lang/Object;";
+                            const DexRegister incoming[] = {initializer};
+                            DexInvokeRequest proxyRequest{DexInvokeKind::Interface, 0, request.dexPc, incoming};
+                            status = dispatchFramework(invokeReference, proxyRequest, value);
+                        }
+                        if (!status) return status;
+                        if (value.kind != DexValueKind::ObjectReference)
+                            return invalid("Kotlin Lazy initializer returned a non-object value");
+                        receiver = mutableObject(request.argumentWords[0]);
+                        if (receiver == nullptr) return invalid("Kotlin Lazy handle became invalid");
+                        receiver->bundleValues["value"] = value;
+                        receiver->intValue = 1;
+                    }
+                    result = receiver->bundleValues["value"];
+                    return core::Status::ok();
+                }
             }
             std::string frameworkClass;
             status = resolveVirtualTarget(request.argumentWords[0], reference.name,

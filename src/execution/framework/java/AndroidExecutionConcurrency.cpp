@@ -14,6 +14,7 @@ core::Status AndroidExecutionContext::dispatchJavaConcurrentSemantics(
           descriptor == "Ljava/util/concurrent/Executor;" ||
           descriptor == "Ljava/util/concurrent/ExecutorService;" ||
           descriptor == "Ljava/util/concurrent/ThreadPoolExecutor;" ||
+          descriptor == "Ljava/util/concurrent/atomic/AtomicBoolean;" ||
           descriptor == "Ljava/util/concurrent/atomic/AtomicInteger;" ||
           descriptor == "Ljava/util/concurrent/atomic/AtomicReference;"))
         return core::Status::ok();
@@ -55,6 +56,35 @@ core::Status AndroidExecutionContext::dispatchJavaConcurrentSemantics(
         }
         if ((reference.name == "isShutdown" || reference.name == "isTerminated") && reference.prototypeDescriptor == "()Z") {
             result.kind = DexValueKind::Int32; result.bits = executor->intValue == 0 ? 1u : 0u; return core::Status::ok();
+        }
+    }
+
+    if (reference.classDescriptor == "Ljava/util/concurrent/atomic/AtomicBoolean;" && !request.argumentWords.empty()) {
+        auto* atomic = mutableObject(request.argumentWords[0]);
+        if (atomic == nullptr) return invalid("AtomicBoolean receiver is invalid");
+        if (reference.name == "get" && reference.prototypeDescriptor == "()Z") {
+            result.kind = DexValueKind::Int32; result.bits = atomic->intValue != 0 ? 1u : 0u;
+            return core::Status::ok();
+        }
+        if ((reference.name == "set" || reference.name == "lazySet") &&
+            reference.prototypeDescriptor == "(Z)V" && request.argumentWords.size() == 2) {
+            atomic->intValue = request.argumentWords[1] != 0 ? 1 : 0;
+            result.kind = DexValueKind::Void; return core::Status::ok();
+        }
+        if ((reference.name == "compareAndSet" || reference.name == "weakCompareAndSet") &&
+            reference.prototypeDescriptor == "(ZZ)Z" && request.argumentWords.size() == 3) {
+            const int32_t expected = request.argumentWords[1] != 0 ? 1 : 0;
+            const bool matches = atomic->intValue == expected;
+            if (matches) atomic->intValue = request.argumentWords[2] != 0 ? 1 : 0;
+            result.kind = DexValueKind::Int32; result.bits = matches ? 1u : 0u;
+            return core::Status::ok();
+        }
+        if (reference.name == "getAndSet" && reference.prototypeDescriptor == "(Z)Z" &&
+            request.argumentWords.size() == 2) {
+            const int32_t previous = atomic->intValue;
+            atomic->intValue = request.argumentWords[1] != 0 ? 1 : 0;
+            result.kind = DexValueKind::Int32; result.bits = previous != 0 ? 1u : 0u;
+            return core::Status::ok();
         }
     }
 

@@ -143,6 +143,110 @@ int32_t asSigned32(DexRegister value) {
     return static_cast<int32_t>(value);
 }
 
+uint32_t arithmeticShiftRight32(uint32_t value, uint32_t distance) noexcept {
+    distance &= 31u;
+    if (distance == 0) return value;
+    const uint32_t shifted = value >> distance;
+    if ((value & 0x80000000u) == 0) return shifted;
+    return shifted | (~uint32_t{0} << (32u - distance));
+}
+
+core::Status applyIntBinaryOperation(uint8_t opcode,
+                                     uint32_t lhs,
+                                     uint32_t rhs,
+                                     uint32_t pc,
+                                     uint32_t& value,
+                                     DexInterpreterOutcome& out) {
+    const uint8_t normalized = opcode >= 0xb0u && opcode <= 0xbau
+        ? static_cast<uint8_t>(opcode - 0x20u) : opcode;
+    switch (normalized) {
+        case 0x90: value = lhs + rhs; return core::Status::ok();
+        case 0x91: value = lhs - rhs; return core::Status::ok();
+        case 0x92: value = lhs * rhs; return core::Status::ok();
+        case 0x93: {
+            const int32_t divisor = asSigned32(rhs);
+            if (divisor == 0) {
+                markRuntimeError(out, pc, opcode);
+                return core::Status::error(core::StatusCode::InvalidArgument,
+                                           "DEX int division would throw ArithmeticException");
+            }
+            const int32_t dividend = asSigned32(lhs);
+            value = dividend == std::numeric_limits<int32_t>::min() && divisor == -1
+                ? static_cast<uint32_t>(std::numeric_limits<int32_t>::min())
+                : static_cast<uint32_t>(dividend / divisor);
+            return core::Status::ok();
+        }
+        case 0x94: {
+            const int32_t divisor = asSigned32(rhs);
+            if (divisor == 0) {
+                markRuntimeError(out, pc, opcode);
+                return core::Status::error(core::StatusCode::InvalidArgument,
+                                           "DEX int remainder would throw ArithmeticException");
+            }
+            const int32_t dividend = asSigned32(lhs);
+            value = dividend == std::numeric_limits<int32_t>::min() && divisor == -1
+                ? 0u : static_cast<uint32_t>(dividend % divisor);
+            return core::Status::ok();
+        }
+        case 0x95: value = lhs & rhs; return core::Status::ok();
+        case 0x96: value = lhs | rhs; return core::Status::ok();
+        case 0x97: value = lhs ^ rhs; return core::Status::ok();
+        case 0x98: value = lhs << (rhs & 31u); return core::Status::ok();
+        case 0x99: value = arithmeticShiftRight32(lhs, rhs); return core::Status::ok();
+        case 0x9a: value = lhs >> (rhs & 31u); return core::Status::ok();
+        default:
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "DEX int binary helper received an unrelated opcode");
+    }
+}
+
+core::Status applyIntLiteralOperation(uint8_t opcode,
+                                      uint32_t source,
+                                      int32_t literal,
+                                      uint32_t pc,
+                                      uint32_t& value,
+                                      DexInterpreterOutcome& out) {
+    const uint32_t literalBits = static_cast<uint32_t>(literal);
+    switch (opcode) {
+        case 0xd0: case 0xd8: value = source + literalBits; return core::Status::ok();
+        case 0xd1: case 0xd9: value = literalBits - source; return core::Status::ok();
+        case 0xd2: case 0xda: value = source * literalBits; return core::Status::ok();
+        case 0xd3: case 0xdb: {
+            if (literal == 0) {
+                markRuntimeError(out, pc, opcode);
+                return core::Status::error(core::StatusCode::InvalidArgument,
+                                           "DEX int literal division would throw ArithmeticException");
+            }
+            const int32_t lhs = asSigned32(source);
+            if (lhs == std::numeric_limits<int32_t>::min() && literal == -1)
+                value = static_cast<uint32_t>(std::numeric_limits<int32_t>::min());
+            else
+                value = static_cast<uint32_t>(lhs / literal);
+            return core::Status::ok();
+        }
+        case 0xd4: case 0xdc: {
+            if (literal == 0) {
+                markRuntimeError(out, pc, opcode);
+                return core::Status::error(core::StatusCode::InvalidArgument,
+                                           "DEX int literal remainder would throw ArithmeticException");
+            }
+            const int32_t lhs = asSigned32(source);
+            value = lhs == std::numeric_limits<int32_t>::min() && literal == -1
+                ? 0u : static_cast<uint32_t>(lhs % literal);
+            return core::Status::ok();
+        }
+        case 0xd5: case 0xdd: value = source & literalBits; return core::Status::ok();
+        case 0xd6: case 0xde: value = source | literalBits; return core::Status::ok();
+        case 0xd7: case 0xdf: value = source ^ literalBits; return core::Status::ok();
+        case 0xe0: value = source << (static_cast<uint32_t>(literal) & 31u); return core::Status::ok();
+        case 0xe1: value = arithmeticShiftRight32(source, static_cast<uint32_t>(literal)); return core::Status::ok();
+        case 0xe2: value = source >> (static_cast<uint32_t>(literal) & 31u); return core::Status::ok();
+        default:
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "DEX int literal helper received an unrelated opcode");
+    }
+}
+
 DexInvokeKind invokeKind(uint8_t opcode) {
     switch (opcode) {
         case 0x6f: case 0x75: return DexInvokeKind::Super;
@@ -262,6 +366,28 @@ core::Status dispatchNewArray(DexInterpreterDelegate* delegate,
     auto status = delegate->newArray(request, length, result);
     if (!status) markRuntimeError(out, pc, opcode);
     return status;
+}
+
+core::Status dispatchFilledArray(DexInterpreterDelegate* delegate,
+                                  uint8_t opcode, uint32_t pc, uint32_t typeIndex,
+                                  std::span<const DexRegister> values, DexRegister& result,
+                                  DexInterpreterOutcome& out) {
+    auto status = dispatchNewArray(delegate, opcode, pc, typeIndex,
+                                   static_cast<uint32_t>(values.size()), result, out);
+    if (!status) return status;
+    DexValueKind elementKind = DexValueKind::Void;
+    status = delegate->arrayElementKind(result, elementKind);
+    if (!status) { markRuntimeError(out, pc, opcode); return status; }
+    if (elementKind == DexValueKind::Wide64 || elementKind == DexValueKind::Void) {
+        return invalidInstruction(out, pc, opcode,
+                                  "DEX filled-new-array requires single-register element type");
+    }
+    for (uint32_t index = 0; index < values.size(); ++index) {
+        const DexResult value{elementKind, values[index]};
+        status = delegate->writeArrayElement(result, index, value);
+        if (!status) { markRuntimeError(out, pc, opcode); return status; }
+    }
+    return core::Status::ok();
 }
 
 core::Status dispatchArrayLength(DexInterpreterDelegate* delegate,
@@ -854,8 +980,11 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 if (!status) return status;
                 if (!assignable) {
                     markRuntimeError(out, pc, opcode);
-                    return core::Status::error(core::StatusCode::InvalidArgument,
-                                               "DEX check-cast would throw ClassCastException");
+                    return core::Status::error(
+                        core::StatusCode::InvalidArgument,
+                        "DEX check-cast at code-unit pc " + std::to_string(pc) +
+                            " rejected object handle " + std::to_string(frame.registers[objectReg]) +
+                            " for type_idx " + std::to_string(code.instructions[pc + 1]));
                 }
                 frame.dexPc = pc + 2;
                 break;
@@ -909,6 +1038,61 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = pc + 2;
                 break;
             }
+            case 0x24: {  // filled-new-array {vC, vD, vE, vF, vG}, type@BBBB (35c)
+                if (!validCodeRange(code, pc, 3))
+                    return invalidInstruction(out, pc, opcode, "truncated DEX filled-new-array");
+                const uint32_t count = first >> 12u;
+                const uint32_t registerG = (first >> 8u) & 0x0fu;
+                if (count > 5)
+                    return invalidInstruction(out, pc, opcode, "DEX filled-new-array count exceeds encoding");
+                const uint16_t packed = code.instructions[pc + 2];
+                const std::array<uint32_t, 5> registerIndices = {
+                    static_cast<uint32_t>(packed & 0x0fu),
+                    static_cast<uint32_t>((packed >> 4u) & 0x0fu),
+                    static_cast<uint32_t>((packed >> 8u) & 0x0fu),
+                    static_cast<uint32_t>((packed >> 12u) & 0x0fu),
+                    registerG,
+                };
+                std::array<DexRegister, 5> values{};
+                for (uint32_t index = 0; index < count; ++index) {
+                    if (!validRegister(frame, registerIndices[index]))
+                        return invalidInstruction(out, pc, opcode,
+                                                  "DEX filled-new-array register exceeds frame");
+                    values[index] = frame.registers[registerIndices[index]];
+                }
+                DexRegister array = 0;
+                auto status = dispatchFilledArray(
+                    delegate, opcode, pc, code.instructions[pc + 1],
+                    std::span<const DexRegister>(values.data(), count), array, out);
+                if (!status) return status;
+                frame.dexPc = pc + 3;
+                pendingInvokeResult = DexResult{DexValueKind::ObjectReference, array};
+                pendingResultPc = frame.dexPc;
+                break;
+            }
+            case 0x25: {  // filled-new-array/range {vCCCC .. vNNNN}, type@BBBB (3rc)
+                if (!validCodeRange(code, pc, 3))
+                    return invalidInstruction(out, pc, opcode, "truncated DEX filled-new-array/range");
+                const uint32_t count = first >> 8u;
+                const uint32_t firstRegister = code.instructions[pc + 2];
+                if (count != 0 &&
+                    (firstRegister >= frame.registers.size() ||
+                     count > frame.registers.size() - firstRegister)) {
+                    return invalidInstruction(out, pc, opcode,
+                                              "DEX filled-new-array/range registers exceed frame");
+                }
+                std::span<const DexRegister> values;
+                if (count != 0)
+                    values = std::span<const DexRegister>(frame.registers.data() + firstRegister, count);
+                DexRegister array = 0;
+                auto status = dispatchFilledArray(delegate, opcode, pc, code.instructions[pc + 1],
+                                                  values, array, out);
+                if (!status) return status;
+                frame.dexPc = pc + 3;
+                pendingInvokeResult = DexResult{DexValueKind::ObjectReference, array};
+                pendingResultPc = frame.dexPc;
+                break;
+            }
             case 0x22: {  // new-instance vAA, type@BBBB (21c)
                 if (!validCodeRange(code, pc, 2)) {
                     return invalidInstruction(out, pc, opcode, "truncated DEX new-instance");
@@ -927,6 +1111,67 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 }
                 frame.registers[dst] = object;
                 frame.dexPc = pc + 2;
+                break;
+            }
+            case 0x26: {  // fill-array-data vAA, +BBBBBBBB (31t)
+                if (!validCodeRange(code, pc, 3))
+                    return invalidInstruction(out, pc, opcode, "truncated DEX fill-array-data");
+                const uint32_t arrayReg = first >> 8u;
+                if (!validRegister(frame, arrayReg))
+                    return invalidInstruction(out, pc, opcode, "DEX fill-array-data register exceeds frame");
+                if (delegate == nullptr)
+                    return missingDelegate(out, pc, opcode, "DEX fill-array-data requires a runtime delegate");
+                const uint32_t rawOffset = static_cast<uint32_t>(code.instructions[pc + 1]) |
+                                           (static_cast<uint32_t>(code.instructions[pc + 2]) << 16u);
+                const int32_t delta = static_cast<int32_t>(rawOffset);
+                const int64_t payload64 = static_cast<int64_t>(pc) + delta;
+                if (payload64 < 0 || payload64 + 4 > static_cast<int64_t>(code.instructions.size()))
+                    return invalidInstruction(out, pc, opcode, "DEX fill-array-data payload target is invalid");
+                const uint32_t payload = static_cast<uint32_t>(payload64);
+                if (code.instructions[payload] != 0x0300u)
+                    return invalidInstruction(out, pc, opcode, "DEX fill-array-data payload signature is invalid");
+                const uint32_t elementWidth = code.instructions[payload + 1];
+                const uint32_t elementCount = static_cast<uint32_t>(code.instructions[payload + 2]) |
+                                              (static_cast<uint32_t>(code.instructions[payload + 3]) << 16u);
+                if (!(elementWidth == 1 || elementWidth == 2 || elementWidth == 4 || elementWidth == 8))
+                    return invalidInstruction(out, pc, opcode, "DEX fill-array-data element width is invalid");
+                const uint64_t dataBytes = static_cast<uint64_t>(elementWidth) * elementCount;
+                const uint64_t dataUnits = (dataBytes + 1u) / 2u;
+                if (dataUnits > std::numeric_limits<uint32_t>::max() ||
+                    payload + 4u > code.instructions.size() ||
+                    dataUnits > code.instructions.size() - (payload + 4u))
+                    return invalidInstruction(out, pc, opcode, "DEX fill-array-data payload exceeds method code");
+
+                const DexRegister array = frame.registers[arrayReg];
+                uint32_t arrayLength = 0;
+                auto status = delegate->arrayLength(array, arrayLength);
+                if (!status) { markRuntimeError(out, pc, opcode); return status; }
+                uint32_t runtimeWidth = 0;
+                status = delegate->arrayElementWidth(array, runtimeWidth);
+                if (!status) { markRuntimeError(out, pc, opcode); return status; }
+                if (runtimeWidth != elementWidth)
+                    return invalidInstruction(out, pc, opcode, "DEX fill-array-data width does not match array component");
+                if (elementCount > arrayLength) {
+                    markRuntimeError(out, pc, opcode);
+                    return core::Status::error(core::StatusCode::InvalidArgument,
+                                               "DEX fill-array-data would exceed destination array");
+                }
+                auto byteAt = [&](uint64_t byteIndex) -> uint8_t {
+                    const uint16_t unit = code.instructions[payload + 4u + static_cast<uint32_t>(byteIndex / 2u)];
+                    return static_cast<uint8_t>((byteIndex & 1u) == 0 ? unit & 0xffu : unit >> 8u);
+                };
+                for (uint32_t index = 0; index < elementCount; ++index) {
+                    uint64_t bits = 0;
+                    const uint64_t base = static_cast<uint64_t>(index) * elementWidth;
+                    for (uint32_t byte = 0; byte < elementWidth; ++byte)
+                        bits |= static_cast<uint64_t>(byteAt(base + byte)) << (byte * 8u);
+                    DexResult value;
+                    value.kind = elementWidth == 8 ? DexValueKind::Wide64 : DexValueKind::Int32;
+                    value.bits = bits;
+                    status = delegate->writeArrayElement(array, index, value);
+                    if (!status) { markRuntimeError(out, pc, opcode); return status; }
+                }
+                frame.dexPc = pc + 3;
                 break;
             }
             case 0x28: {
@@ -961,6 +1206,65 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 if (!branchTarget(pc, delta, code.instructions.size(), target)) {
                     return invalidInstruction(out, pc, opcode, "DEX goto/32 target is invalid");
                 }
+                frame.dexPc = target;
+                break;
+            }
+            case 0x2b:  // packed-switch vAA, +BBBBBBBB (31t)
+            case 0x2c: {  // sparse-switch vAA, +BBBBBBBB (31t)
+                if (!validCodeRange(code, pc, 3))
+                    return invalidInstruction(out, pc, opcode, "truncated DEX switch");
+                const uint32_t testReg = first >> 8u;
+                if (!validRegister(frame, testReg))
+                    return invalidInstruction(out, pc, opcode, "DEX switch register exceeds frame");
+                const uint32_t rawOffset = static_cast<uint32_t>(code.instructions[pc + 1]) |
+                                           (static_cast<uint32_t>(code.instructions[pc + 2]) << 16u);
+                const int32_t payloadDelta = static_cast<int32_t>(rawOffset);
+                const int64_t payload64 = static_cast<int64_t>(pc) + payloadDelta;
+                if (payload64 < 0 || payload64 + 2 > static_cast<int64_t>(code.instructions.size()))
+                    return invalidInstruction(out, pc, opcode, "DEX switch payload target is invalid");
+                const uint32_t payload = static_cast<uint32_t>(payload64);
+                const uint16_t expectedSignature = opcode == 0x2b ? 0x0100u : 0x0200u;
+                if (code.instructions[payload] != expectedSignature)
+                    return invalidInstruction(out, pc, opcode, "DEX switch payload signature is invalid");
+                const uint32_t count = code.instructions[payload + 1];
+                auto readS32 = [&](uint32_t unit) -> int32_t {
+                    const uint32_t raw = static_cast<uint32_t>(code.instructions[unit]) |
+                                         (static_cast<uint32_t>(code.instructions[unit + 1]) << 16u);
+                    return static_cast<int32_t>(raw);
+                };
+                const uint32_t key = frame.registers[testReg];
+                bool matched = false;
+                int32_t targetDelta = 0;
+                if (opcode == 0x2b) {
+                    const uint64_t required = 4ull + static_cast<uint64_t>(count) * 2ull;
+                    if (payload + required > code.instructions.size())
+                        return invalidInstruction(out, pc, opcode, "DEX packed-switch payload is truncated");
+                    const int32_t firstKey = readS32(payload + 2u);
+                    const int64_t index = static_cast<int64_t>(asSigned32(key)) - firstKey;
+                    if (index >= 0 && index < static_cast<int64_t>(count)) {
+                        matched = true;
+                        targetDelta = readS32(payload + 4u + static_cast<uint32_t>(index) * 2u);
+                    }
+                } else {
+                    const uint64_t required = 2ull + static_cast<uint64_t>(count) * 4ull;
+                    if (payload + required > code.instructions.size())
+                        return invalidInstruction(out, pc, opcode, "DEX sparse-switch payload is truncated");
+                    const int32_t test = asSigned32(key);
+                    for (uint32_t index = 0; index < count; ++index) {
+                        if (readS32(payload + 2u + index * 2u) == test) {
+                            matched = true;
+                            targetDelta = readS32(payload + 2u + count * 2u + index * 2u);
+                            break;
+                        }
+                    }
+                }
+                if (!matched) {
+                    frame.dexPc = pc + 3;
+                    break;
+                }
+                uint32_t target = 0;
+                if (!branchTarget(pc, targetDelta, code.instructions.size(), target))
+                    return invalidInstruction(out, pc, opcode, "DEX switch branch target is invalid");
                 frame.dexPc = target;
                 break;
             }
@@ -1191,6 +1495,71 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                     pendingInvokeResult = result;
                     pendingResultPc = frame.dexPc;
                 }
+                break;
+            }
+            case 0x90: case 0x91: case 0x92: case 0x93: case 0x94:
+            case 0x95: case 0x96: case 0x97: case 0x98: case 0x99: case 0x9a: {  // int (23x)
+                if (!validCodeRange(code, pc, 2))
+                    return invalidInstruction(out, pc, opcode, "truncated DEX int binary operation");
+                const uint32_t dst = first >> 8u;
+                const uint16_t regs = code.instructions[pc + 1];
+                const uint32_t lhsReg = regs & 0xffu;
+                const uint32_t rhsReg = regs >> 8u;
+                if (!validRegister(frame, dst) || !validRegister(frame, lhsReg) || !validRegister(frame, rhsReg))
+                    return invalidInstruction(out, pc, opcode, "DEX int binary register exceeds frame");
+                uint32_t value = 0;
+                auto status = applyIntBinaryOperation(opcode, frame.registers[lhsReg], frame.registers[rhsReg],
+                                                      pc, value, out);
+                if (!status) return status;
+                frame.registers[dst] = value;
+                frame.dexPc = pc + 2;
+                break;
+            }
+            case 0xb0: case 0xb1: case 0xb2: case 0xb3: case 0xb4:
+            case 0xb5: case 0xb6: case 0xb7: case 0xb8: case 0xb9: case 0xba: {  // int/2addr (12x)
+                const uint32_t dst = (first >> 8u) & 0x0fu;
+                const uint32_t rhsReg = (first >> 12u) & 0x0fu;
+                if (!validRegister(frame, dst) || !validRegister(frame, rhsReg))
+                    return invalidInstruction(out, pc, opcode, "DEX int/2addr register exceeds frame");
+                uint32_t value = 0;
+                auto status = applyIntBinaryOperation(opcode, frame.registers[dst], frame.registers[rhsReg],
+                                                      pc, value, out);
+                if (!status) return status;
+                frame.registers[dst] = value;
+                frame.dexPc = pc + 1;
+                break;
+            }
+            case 0xd0: case 0xd1: case 0xd2: case 0xd3:
+            case 0xd4: case 0xd5: case 0xd6: case 0xd7: {  // int/lit16 (22s)
+                if (!validCodeRange(code, pc, 2))
+                    return invalidInstruction(out, pc, opcode, "truncated DEX int/lit16");
+                const uint32_t dst = (first >> 8u) & 0x0fu;
+                const uint32_t src = (first >> 12u) & 0x0fu;
+                if (!validRegister(frame, dst) || !validRegister(frame, src))
+                    return invalidInstruction(out, pc, opcode, "DEX int/lit16 register exceeds frame");
+                const int32_t literal = static_cast<int16_t>(code.instructions[pc + 1]);
+                uint32_t value = 0;
+                auto status = applyIntLiteralOperation(opcode, frame.registers[src], literal, pc, value, out);
+                if (!status) return status;
+                frame.registers[dst] = value;
+                frame.dexPc = pc + 2;
+                break;
+            }
+            case 0xd8: case 0xd9: case 0xda: case 0xdb: case 0xdc: case 0xdd:
+            case 0xde: case 0xdf: case 0xe0: case 0xe1: case 0xe2: {  // int/lit8 (22b)
+                if (!validCodeRange(code, pc, 2))
+                    return invalidInstruction(out, pc, opcode, "truncated DEX int/lit8");
+                const uint32_t dst = first >> 8u;
+                const uint16_t second = code.instructions[pc + 1];
+                const uint32_t src = second & 0xffu;
+                const int32_t literal = static_cast<int8_t>(second >> 8u);
+                if (!validRegister(frame, dst) || !validRegister(frame, src))
+                    return invalidInstruction(out, pc, opcode, "DEX int/lit8 register exceeds frame");
+                uint32_t value = 0;
+                auto status = applyIntLiteralOperation(opcode, frame.registers[src], literal, pc, value, out);
+                if (!status) return status;
+                frame.registers[dst] = value;
+                frame.dexPc = pc + 2;
                 break;
             }
             default:

@@ -310,24 +310,28 @@ core::Status AndroidExecutionContext::readStaticField(const LoadedDex& dex,
     status = ensureClassInitialized(reference.classDescriptor);
     if (!status) return status;
     const std::string key = fieldIdentity(reference);
-    if (reference.classDescriptor == "Landroid/os/Build$VERSION;" &&
-        reference.name == "SDK_INT" && reference.typeDescriptor == "I") {
-        out = {DexValueKind::Int32, config_.profile.sdkInt};
-        return core::Status::ok();
-    }
-    if (reference.classDescriptor == "Landroid/os/Build$VERSION;" &&
-        reference.name == "RELEASE" && reference.typeDescriptor == "Ljava/lang/String;") {
-        AndroidObjectHandle string = 0;
-        auto status = internString(config_.profile.release, string);
-        if (!status) return status;
-        out = {DexValueKind::ObjectReference, string};
-        return core::Status::ok();
-    }
     if (auto found = staticFields_.find(key); found != staticFields_.end()) {
         out = found->second;
         return core::Status::ok();
     }
-
+    {
+        bool handled = false;
+        status = readFrameworkStaticField(reference, out, handled);
+        if (!status) return status;
+        if (handled) {
+            staticFields_.emplace(key, out);
+            return core::Status::ok();
+        }
+    }
+    if (reference.classDescriptor == "Ljava/lang/Boolean;" &&
+        reference.typeDescriptor == "Ljava/lang/Boolean;" &&
+        (reference.name == "TRUE" || reference.name == "FALSE")) {
+        AndroidObjectHandle boxed = 0;
+        auto status = boxedBoolean(reference.name == "TRUE", boxed);
+        if (!status) return status;
+        out = {DexValueKind::ObjectReference, boxed};
+        return core::Status::ok();
+    }
     DexResult value;
     value.kind = valueKindForField(reference.typeDescriptor);
     value.bits = 0;
@@ -461,26 +465,9 @@ core::Status AndroidExecutionContext::isInstanceOf(const LoadedDex& dex,
         return core::Status::ok();
     }
 
-    // Application classes retain their DEX superclass chain. Walk it until a
-    // framework boundary is reached, matching ART's resolved-class ancestry.
-    std::string current = value->classDescriptor;
-    for (uint32_t depth = 0; depth < kMaximumHierarchyDepth; ++depth) {
-        const LoadedDex* classDex = nullptr;
-        DexClassDefinition definition;
-        status = findAppClass(current, classDex, definition);
-        if (!status) {
-            if (status.code == core::StatusCode::NotFound) break;
-            return status;
-        }
-        if (definition.superclassDescriptor.empty()) break;
-        current = definition.superclassDescriptor;
-        if (current == target) {
-            out = true;
-            return core::Status::ok();
-        }
-        if (isFrameworkDescriptor(current)) break;
-    }
-    return core::Status::ok();
+    // Application assignability follows both superclass and interface graphs,
+    // matching ART rather than only walking the concrete superclass chain.
+    return isDescriptorAssignableFrom(target, value->classDescriptor, out);
 }
 
 core::Status AndroidExecutionContext::newArray(const LoadedDex& dex,
@@ -518,6 +505,37 @@ core::Status AndroidExecutionContext::arrayLength(AndroidObjectHandle arrayHandl
     if (array == nullptr || array->kind != AndroidObjectKind::ObjectArray)
         return invalid("Android array-length receiver is not an array");
     out = static_cast<uint32_t>(array->arrayElements.size());
+    return core::Status::ok();
+}
+
+core::Status AndroidExecutionContext::arrayElementKind(AndroidObjectHandle arrayHandle,
+                                                        DexValueKind& out) const {
+    out = DexValueKind::Void;
+    const auto* array = object(arrayHandle);
+    if (array == nullptr || array->kind != AndroidObjectKind::ObjectArray ||
+        array->arrayDescriptor.size() < 2 || array->arrayDescriptor.front() != '[')
+        return invalid("Android array element-kind receiver is not an array");
+    const char component = array->arrayDescriptor[1];
+    if (component == 'J' || component == 'D') out = DexValueKind::Wide64;
+    else if (component == 'L' || component == '[') out = DexValueKind::ObjectReference;
+    else out = DexValueKind::Int32;
+    return core::Status::ok();
+}
+
+core::Status AndroidExecutionContext::arrayElementWidth(AndroidObjectHandle arrayHandle,
+                                                         uint32_t& out) const {
+    out = 0;
+    const auto* array = object(arrayHandle);
+    if (array == nullptr || array->kind != AndroidObjectKind::ObjectArray ||
+        array->arrayDescriptor.size() < 2 || array->arrayDescriptor.front() != '[')
+        return invalid("Android array element-width receiver is not an array");
+    switch (array->arrayDescriptor[1]) {
+        case 'Z': case 'B': out = 1; break;
+        case 'C': case 'S': out = 2; break;
+        case 'F': case 'I': out = 4; break;
+        case 'D': case 'J': out = 8; break;
+        default: return invalid("Android fill-array-data requires a primitive array");
+    }
     return core::Status::ok();
 }
 

@@ -242,11 +242,34 @@ core::Status AndroidRuntimeSession::create(AndroidPreparedPackage package,
     status = MosaicAndroidBackend::create(config.backend, *backend);
     if (!status) return status;
 
+    if (config.profile.densityDpi == 0) config.profile.densityDpi = 160;
+    const auto pixelsToDp = [&](uint32_t pixels) -> uint32_t {
+        return static_cast<uint32_t>((static_cast<uint64_t>(pixels) * 160u +
+                                     config.profile.densityDpi / 2u) /
+                                    config.profile.densityDpi);
+    };
+    if (config.profile.screenWidthDp == 0)
+        config.profile.screenWidthDp = pixelsToDp(config.screenWidth);
+    if (config.profile.screenHeightDp == 0)
+        config.profile.screenHeightDp = pixelsToDp(config.screenHeight);
+    if (config.profile.smallestScreenWidthDp == 0)
+        config.profile.smallestScreenWidthDp =
+            std::min(config.profile.screenWidthDp, config.profile.screenHeightDp);
+    if (config.profile.orientation == 0)
+        config.profile.orientation = config.screenWidth >= config.screenHeight ? 2u : 1u;
+
     std::shared_ptr<AndroidExecutionContext> execution;
     if (package.launcherOnCreate.has_value()) {
         AndroidExecutionConfig executionConfig;
         executionConfig.apkPath = package.launch.apkPath;
+        status = makeDexTypeDescriptor(package.launch.applicationClass.empty()
+            ? std::string_view("android.app.Application")
+            : std::string_view(package.launch.applicationClass),
+            executionConfig.applicationClassDescriptor);
+        if (!status) return status;
         executionConfig.profile = config.profile;
+        executionConfig.packageName = package.launch.packageName;
+        executionConfig.activityConfigChanges = package.launch.activityConfigChanges;
         executionConfig.dexEntries = package.launch.dexEntries;
         status = AndroidExecutionContext::create(std::move(executionConfig),
                                                  backend.get(), execution);
@@ -298,6 +321,9 @@ core::Status AndroidRuntimeSession::ensureLauncherOnCreate() {
                                    "Android launcher execution context is missing");
     }
 
+    auto status = execution_->initializeApplication();
+    if (!status) return status;
+
     if (launcherActivityHandle_ == 0) {
         auto status = execution_->allocateObject(package_.launcherClassDescriptor,
                                                  launcherActivityHandle_);
@@ -316,7 +342,7 @@ core::Status AndroidRuntimeSession::ensureLauncherOnCreate() {
     binding.screenWidth = config_.screenWidth;
     binding.screenHeight = config_.screenHeight;
     binding.inputKey = config_.inputKey;
-    auto status = execution_->bindActivityWindow(launcherActivityHandle_, std::move(binding));
+    status = execution_->bindActivityWindow(launcherActivityHandle_, std::move(binding));
     if (!status) return status;
 
     status = execution_->executeActivityOnCreate(

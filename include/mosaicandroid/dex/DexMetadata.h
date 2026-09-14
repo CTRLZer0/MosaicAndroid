@@ -28,6 +28,7 @@ struct DexClassDefinition {
     uint32_t classIndex = 0;
     uint32_t accessFlags = 0;
     uint32_t classDataOffset = 0;
+    uint32_t annotationsOffset = 0;
     std::string descriptor;
     std::string superclassDescriptor;
     std::vector<std::string> interfaceDescriptors;
@@ -63,6 +64,27 @@ struct DexMethodDefinition {
     std::string classDescriptor;
     std::string name;
     std::string prototypeDescriptor;
+};
+
+enum class DexAnnotationValueKind : uint8_t {
+    Byte, Short, Char, Int, Long, Float, Double, StringIndex, TypeIndex,
+    FieldIndex, MethodIndex, EnumFieldIndex, NullReference, Boolean,
+};
+
+struct DexAnnotationValue {
+    DexAnnotationValueKind kind = DexAnnotationValueKind::NullReference;
+    uint64_t bits = 0;
+};
+
+struct DexAnnotationElement {
+    std::string name;
+    DexAnnotationValue value;
+};
+
+struct DexAnnotation {
+    uint8_t visibility = 0;
+    std::string typeDescriptor;
+    std::vector<DexAnnotationElement> elements;
 };
 
 struct DexApkClassDefinition {
@@ -115,6 +137,20 @@ core::Status findDexDefinedMethod(std::span<const uint8_t> dex,
                                   std::string_view methodName,
                                   std::string_view prototypeDescriptor,
                                   DexMethodDefinition& out);
+
+/// Enumerates every method declared directly by `classDescriptor`, preserving
+/// DEX direct/virtual classification and encoded access flags. Constructors and
+/// class initializers are included; reflection callers decide which members to expose.
+core::Status enumerateDexDefinedMethods(std::span<const uint8_t> dex,
+                                        std::string_view classDescriptor,
+                                        std::vector<DexMethodDefinition>& out);
+
+/// Finds a runtime-visible/build-visible DEX annotation attached directly to a
+/// method. The annotation payload is decoded from annotations_directory_item.
+core::Status findDexMethodAnnotation(std::span<const uint8_t> dex,
+                                     uint32_t methodIndex,
+                                     std::string_view annotationTypeDescriptor,
+                                     DexAnnotation& out);
 
 /// Searches a multidex APK in launch order. Malformed DEX images fail closed;
 /// a normal NotFound in one member advances to the next member.

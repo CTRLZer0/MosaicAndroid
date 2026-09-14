@@ -8,6 +8,21 @@
 namespace mosaic::android {
 using namespace execution_detail;
 
+
+core::Status AndroidExecutionContext::boxedBoolean(bool value, AndroidObjectHandle& out) {
+    auto& cached = value ? trueBooleanHandle_ : falseBooleanHandle_;
+    if (cached == 0) {
+        auto status = allocateObject("Ljava/lang/Boolean;", cached);
+        if (!status) return status;
+        auto* boxed = mutableObject(cached);
+        if (boxed == nullptr) return invalid("Boolean singleton allocation lost object handle");
+        boxed->kind = AndroidObjectKind::Boolean;
+        boxed->intValue = value ? 1 : 0;
+    }
+    out = cached;
+    return core::Status::ok();
+}
+
 core::Status AndroidExecutionContext::dispatchJavaCoreSemantics(
     const DexMethodReference& reference, const DexInvokeRequest& request,
     DexResult& result, bool& handled) {
@@ -16,9 +31,25 @@ core::Status AndroidExecutionContext::dispatchJavaCoreSemantics(
     if (!(descriptor == "Ljava/lang/Thread;" || descriptor == "Ljava/util/Random;" ||
           descriptor == "Ljava/lang/Object;" || descriptor == "Ljava/lang/Class;" ||
           descriptor == "Ljava/lang/Enum;" || descriptor == "Ljava/lang/ref/WeakReference;" ||
-          descriptor == "Ljava/lang/ref/Reference;" || descriptor == "Ljava/lang/Integer;"))
+          descriptor == "Ljava/lang/ref/Reference;" || descriptor == "Ljava/lang/Boolean;" || descriptor == "Ljava/lang/Runtime;" ||
+          descriptor == "Ljava/lang/Integer;" || descriptor == "Ljava/lang/reflect/Method;"))
         return core::Status::ok();
     handled = true;
+
+    if (reference.classDescriptor == "Ljava/lang/Runtime;" && reference.name == "getRuntime" &&
+        reference.prototypeDescriptor == "()Ljava/lang/Runtime;" && request.argumentWords.empty()) {
+        if (runtimeHandle_ == 0) {
+            auto status = allocateObject("Ljava/lang/Runtime;", runtimeHandle_);
+            if (!status) return status;
+        }
+        result = {DexValueKind::ObjectReference, runtimeHandle_};
+        return core::Status::ok();
+    }
+    if (reference.classDescriptor == "Ljava/lang/Runtime;" && reference.name == "availableProcessors" &&
+        reference.prototypeDescriptor == "()I" && request.argumentWords.size() == 1) {
+        result = {DexValueKind::Int32, config_.profile.availableProcessors};
+        return core::Status::ok();
+    }
 
     if (reference.classDescriptor == "Ljava/lang/Thread;" && reference.name == "currentThread" &&
         reference.prototypeDescriptor == "()Ljava/lang/Thread;") {
@@ -206,6 +237,53 @@ core::Status AndroidExecutionContext::dispatchJavaCoreSemantics(
             result.kind = DexValueKind::ObjectReference; result.bits = text;
             return core::Status::ok();
         }
+        if (reference.name == "getDeclaredMethods" &&
+            reference.prototypeDescriptor == "()[Ljava/lang/reflect/Method;") {
+            std::vector<DexMethodDefinition> methods;
+            const LoadedDex* owner = nullptr;
+            DexClassDefinition definition;
+            auto status = findAppClass(klass->stringValue, owner, definition);
+            if (status) {
+                status = enumerateDexDefinedMethods(owner->bytes, klass->stringValue, methods);
+                if (!status) return status;
+            } else if (status.code != core::StatusCode::NotFound) {
+                return status;
+            }
+
+            size_t visibleCount = 0;
+            for (const auto& method : methods)
+                if (method.name != "<init>" && method.name != "<clinit>") ++visibleCount;
+
+            AndroidObjectHandle array = 0;
+            status = allocateObject("[Ljava/lang/reflect/Method;", array);
+            if (!status) return status;
+            auto* arrayInfo = mutableObject(array);
+            if (arrayInfo == nullptr) return invalid("Class.getDeclaredMethods array allocation lost state");
+            arrayInfo->kind = AndroidObjectKind::ObjectArray;
+            arrayInfo->arrayDescriptor = "[Ljava/lang/reflect/Method;";
+            arrayInfo->arrayElements.reserve(visibleCount);
+
+            AndroidObjectHandle declaringClass = request.argumentWords[0];
+            for (const auto& method : methods) {
+                if (method.name == "<init>" || method.name == "<clinit>") continue;
+                AndroidObjectHandle reflected = 0;
+                status = allocateObject("Ljava/lang/reflect/Method;", reflected);
+                if (!status) return status;
+                auto* methodInfo = mutableObject(reflected);
+                if (methodInfo == nullptr) return invalid("reflect.Method allocation lost state");
+                methodInfo->kind = AndroidObjectKind::ReflectMethod;
+                methodInfo->stringValue = method.name;
+                methodInfo->textValue = method.prototypeDescriptor;
+                methodInfo->intValue = static_cast<int32_t>(method.accessFlags);
+                methodInfo->longValue = method.methodIndex;
+                methodInfo->relatedHandle = declaringClass;
+                arrayInfo->arrayElements.push_back(
+                    DexResult{DexValueKind::ObjectReference, reflected});
+            }
+            result.kind = DexValueKind::ObjectReference;
+            result.bits = array;
+            return core::Status::ok();
+        }
         if (reference.name == "getInterfaces" &&
             reference.prototypeDescriptor == "()[Ljava/lang/Class;") {
             std::vector<std::string> interfaces;
@@ -270,25 +348,28 @@ core::Status AndroidExecutionContext::dispatchJavaCoreSemantics(
             result.bits = isAnonymousDescriptor(klass->stringValue) ? 1u : 0u;
             return core::Status::ok();
         }
+        if (reference.name == "isInstance" &&
+            reference.prototypeDescriptor == "(Ljava/lang/Object;)Z" && request.argumentWords.size() == 2) {
+            if (request.argumentWords[1] == 0) {
+                result = {DexValueKind::Int32, 0};
+                return core::Status::ok();
+            }
+            const auto* candidate = object(request.argumentWords[1]);
+            if (candidate == nullptr) return invalid("Class.isInstance candidate handle is invalid");
+            bool assignable = false;
+            auto status = isDescriptorAssignableFrom(klass->stringValue, candidate->classDescriptor, assignable);
+            if (!status) return status;
+            result = {DexValueKind::Int32, assignable ? 1u : 0u};
+            return core::Status::ok();
+        }
         if (reference.name == "isAssignableFrom" &&
             reference.prototypeDescriptor == "(Ljava/lang/Class;)Z" && request.argumentWords.size() == 2) {
             const auto* source = object(request.argumentWords[1]);
             if (source == nullptr || source->kind != AndroidObjectKind::Class)
                 return invalid("Class.isAssignableFrom requires a Class argument");
-            const std::string& targetDescriptor = klass->stringValue;
-            std::string current = source->stringValue;
-            bool assignable = targetDescriptor == current || targetDescriptor == "Ljava/lang/Object;";
-            for (uint32_t depth = 0; !assignable && depth < 256; ++depth) {
-                const LoadedDex* owner = nullptr; DexClassDefinition definition;
-                auto status = findAppClass(current, owner, definition);
-                if (!status) {
-                    if (status.code == core::StatusCode::NotFound) break;
-                    return status;
-                }
-                if (definition.superclassDescriptor.empty()) break;
-                current = definition.superclassDescriptor;
-                assignable = current == targetDescriptor;
-            }
+            bool assignable = false;
+            auto status = isDescriptorAssignableFrom(klass->stringValue, source->stringValue, assignable);
+            if (!status) return status;
             result.kind = DexValueKind::Int32; result.bits = assignable ? 1u : 0u;
             return core::Status::ok();
         }
@@ -369,6 +450,198 @@ core::Status AndroidExecutionContext::dispatchJavaCoreSemantics(
             request.argumentWords.size() == 2) {
             result.kind = DexValueKind::Int32;
             result.bits = referenceObject->relatedHandle == request.argumentWords[1] ? 1u : 0u;
+            return core::Status::ok();
+        }
+    }
+
+    if (reference.classDescriptor == "Ljava/lang/reflect/Method;" && !request.argumentWords.empty()) {
+        auto* reflected = mutableObject(request.argumentWords[0]);
+        if (reflected == nullptr || reflected->kind != AndroidObjectKind::ReflectMethod)
+            return invalid("java.lang.reflect.Method receiver is invalid");
+        if (reference.name == "getName" && reference.prototypeDescriptor == "()Ljava/lang/String;") {
+            AndroidObjectHandle text = 0;
+            auto status = internString(reflected->stringValue, text);
+            if (!status) return status;
+            result.kind = DexValueKind::ObjectReference; result.bits = text;
+            return core::Status::ok();
+        }
+        if (reference.name == "getDeclaringClass" &&
+            reference.prototypeDescriptor == "()Ljava/lang/Class;") {
+            result.kind = DexValueKind::ObjectReference; result.bits = reflected->relatedHandle;
+            return core::Status::ok();
+        }
+        if (reference.name == "getModifiers" && reference.prototypeDescriptor == "()I") {
+            result.kind = DexValueKind::Int32; result.bits = static_cast<uint32_t>(reflected->intValue);
+            return core::Status::ok();
+        }
+        if ((reference.name == "getAnnotation" || reference.name == "isAnnotationPresent") &&
+            ((reference.name == "getAnnotation" &&
+              reference.prototypeDescriptor == "(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;") ||
+             (reference.name == "isAnnotationPresent" &&
+              reference.prototypeDescriptor == "(Ljava/lang/Class;)Z")) &&
+            request.argumentWords.size() == 2) {
+            const auto* requestedClass = object(request.argumentWords[1]);
+            const auto* declaringClass = object(reflected->relatedHandle);
+            if (requestedClass == nullptr || requestedClass->kind != AndroidObjectKind::Class ||
+                declaringClass == nullptr || declaringClass->kind != AndroidObjectKind::Class)
+                return invalid("Method annotation query requires valid Class objects");
+
+            const LoadedDex* owner = nullptr;
+            DexClassDefinition definition;
+            auto status = findAppClass(declaringClass->stringValue, owner, definition);
+            if (!status) {
+                if (status.code == core::StatusCode::NotFound) {
+                    result.kind = reference.name == "isAnnotationPresent" ? DexValueKind::Int32
+                                                                          : DexValueKind::ObjectReference;
+                    result.bits = 0;
+                    return core::Status::ok();
+                }
+                return status;
+            }
+
+            DexAnnotation annotation;
+            status = findDexMethodAnnotation(owner->bytes, static_cast<uint32_t>(reflected->longValue),
+                                             requestedClass->stringValue, annotation);
+            if (!status) {
+                if (status.code == core::StatusCode::NotFound) {
+                    result.kind = reference.name == "isAnnotationPresent" ? DexValueKind::Int32
+                                                                          : DexValueKind::ObjectReference;
+                    result.bits = 0;
+                    return core::Status::ok();
+                }
+                return status;
+            }
+            if (reference.name == "isAnnotationPresent") {
+                result.kind = DexValueKind::Int32; result.bits = 1;
+                return core::Status::ok();
+            }
+
+            AndroidObjectHandle annotationHandle = 0;
+            status = allocateObject(annotation.typeDescriptor, annotationHandle);
+            if (!status) return status;
+            auto* annotationObject = mutableObject(annotationHandle);
+            if (annotationObject == nullptr) return invalid("annotation proxy allocation lost state");
+            annotationObject->kind = AndroidObjectKind::Annotation;
+            annotationObject->relatedHandle = request.argumentWords[0];
+
+            for (const auto& element : annotation.elements) {
+                DexResult value;
+                switch (element.value.kind) {
+                    case DexAnnotationValueKind::Boolean:
+                    case DexAnnotationValueKind::Byte:
+                    case DexAnnotationValueKind::Short:
+                    case DexAnnotationValueKind::Char:
+                    case DexAnnotationValueKind::Int:
+                    case DexAnnotationValueKind::Float:
+                        value = {DexValueKind::Int32, static_cast<uint32_t>(element.value.bits)};
+                        break;
+                    case DexAnnotationValueKind::Long:
+                    case DexAnnotationValueKind::Double:
+                        value = {DexValueKind::Wide64, element.value.bits};
+                        break;
+                    case DexAnnotationValueKind::NullReference:
+                        value = {DexValueKind::ObjectReference, 0};
+                        break;
+                    case DexAnnotationValueKind::StringIndex: {
+                        AndroidObjectHandle text = 0;
+                        status = cachedStringObject(*owner, static_cast<uint32_t>(element.value.bits), text);
+                        if (!status) return status;
+                        value = {DexValueKind::ObjectReference, text};
+                        break;
+                    }
+                    case DexAnnotationValueKind::TypeIndex: {
+                        std::string descriptor;
+                        status = cachedTypeDescriptor(*owner, static_cast<uint32_t>(element.value.bits), descriptor);
+                        if (!status) return status;
+                        AndroidObjectHandle klass = 0;
+                        status = classObjectForDescriptor(descriptor, klass);
+                        if (!status) return status;
+                        value = {DexValueKind::ObjectReference, klass};
+                        break;
+                    }
+                    case DexAnnotationValueKind::EnumFieldIndex: {
+                        status = readStaticField(*owner, static_cast<uint32_t>(element.value.bits), value);
+                        if (!status) return status;
+                        break;
+                    }
+                    case DexAnnotationValueKind::FieldIndex:
+                    case DexAnnotationValueKind::MethodIndex:
+                        return unsupported("reflect annotation field/method literal is not materialized yet");
+                }
+                annotationObject->bundleValues[element.name] = value;
+            }
+            result.kind = DexValueKind::ObjectReference; result.bits = annotationHandle;
+            return core::Status::ok();
+        }
+    }
+
+    if (reference.classDescriptor == "Ljava/lang/Boolean;") {
+        if (reference.name == "valueOf" &&
+            reference.prototypeDescriptor == "(Z)Ljava/lang/Boolean;" &&
+            request.argumentWords.size() == 1) {
+            AndroidObjectHandle cached = 0;
+            auto status = boxedBoolean(request.argumentWords[0] != 0, cached);
+            if (!status) return status;
+            result.kind = DexValueKind::ObjectReference;
+            result.bits = cached;
+            return core::Status::ok();
+        }
+        if (!request.argumentWords.empty()) {
+            const auto* boxed = object(request.argumentWords[0]);
+            if (boxed == nullptr || boxed->kind != AndroidObjectKind::Boolean)
+                return invalid("java.lang.Boolean receiver is invalid");
+            if (reference.name == "booleanValue" && reference.prototypeDescriptor == "()Z") {
+                result.kind = DexValueKind::Int32; result.bits = boxed->intValue != 0 ? 1u : 0u;
+                return core::Status::ok();
+            }
+            if (reference.name == "equals" &&
+                reference.prototypeDescriptor == "(Ljava/lang/Object;)Z" && request.argumentWords.size() == 2) {
+                const auto* other = object(request.argumentWords[1]);
+                result.kind = DexValueKind::Int32;
+                result.bits = other != nullptr && other->kind == AndroidObjectKind::Boolean &&
+                              other->intValue == boxed->intValue ? 1u : 0u;
+                return core::Status::ok();
+            }
+            if (reference.name == "hashCode" && reference.prototypeDescriptor == "()I") {
+                result.kind = DexValueKind::Int32;
+                result.bits = boxed->intValue != 0 ? 1231u : 1237u;
+                return core::Status::ok();
+            }
+            if (reference.name == "toString" && reference.prototypeDescriptor == "()Ljava/lang/String;") {
+                AndroidObjectHandle text = 0;
+                auto status = internString(boxed->intValue != 0 ? "true" : "false", text);
+                if (!status) return status;
+                result.kind = DexValueKind::ObjectReference; result.bits = text;
+                return core::Status::ok();
+            }
+        }
+    }
+
+    if (reference.classDescriptor == "Ljava/lang/Integer;" && !request.argumentWords.empty() &&
+        reference.name != "valueOf") {
+        const auto* boxed = object(request.argumentWords[0]);
+        if (boxed == nullptr || boxed->kind != AndroidObjectKind::Integer)
+            return invalid("Integer receiver is invalid");
+        if (reference.name == "intValue" && reference.prototypeDescriptor == "()I") {
+            result = {DexValueKind::Int32, static_cast<uint32_t>(boxed->intValue)};
+            return core::Status::ok();
+        }
+        if (reference.name == "hashCode" && reference.prototypeDescriptor == "()I") {
+            result = {DexValueKind::Int32, static_cast<uint32_t>(boxed->intValue)};
+            return core::Status::ok();
+        }
+        if (reference.name == "equals" && reference.prototypeDescriptor == "(Ljava/lang/Object;)Z" &&
+            request.argumentWords.size() == 2) {
+            const auto* other = object(request.argumentWords[1]);
+            result = {DexValueKind::Int32, other != nullptr && other->kind == AndroidObjectKind::Integer &&
+                other->intValue == boxed->intValue ? 1u : 0u};
+            return core::Status::ok();
+        }
+        if (reference.name == "toString" && reference.prototypeDescriptor == "()Ljava/lang/String;") {
+            AndroidObjectHandle text = 0;
+            auto status = internString(std::to_string(boxed->intValue), text);
+            if (!status) return status;
+            result = {DexValueKind::ObjectReference, text};
             return core::Status::ok();
         }
     }

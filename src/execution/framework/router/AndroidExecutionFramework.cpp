@@ -31,29 +31,105 @@ core::Status AndroidExecutionContext::dispatchFramework(
     }
 
 
-    if (reference.classDescriptor == "Landroid/os/Looper;" &&
-        (reference.name == "getMainLooper" || reference.name == "myLooper") &&
-        reference.prototypeDescriptor == "()Landroid/os/Looper;") {
-        auto status = ensureMainRuntimeThread();
-        if (!status) return status;
-        result.kind = DexValueKind::ObjectReference;
-        result.bits = mainLooperHandle_;
-        return core::Status::ok();
+    {
+        bool handled = false;
+        auto status = dispatchAndroidAppSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
     }
-    if (reference.classDescriptor == "Landroid/os/Looper;" && reference.name == "getThread" &&
-        reference.prototypeDescriptor == "()Ljava/lang/Thread;" && request.argumentWords.size() == 1) {
-        const auto* looper = object(request.argumentWords[0]);
-        if (looper == nullptr || looper->classDescriptor != "Landroid/os/Looper;")
-            return invalid("Looper.getThread receiver is invalid");
-        auto status = ensureMainRuntimeThread();
-        if (!status) return status;
-        result.kind = DexValueKind::ObjectReference;
-        result.bits = looper->relatedHandle != 0 ? looper->relatedHandle : mainThreadHandle_;
-        return core::Status::ok();
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidFragmentSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
     }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidPackageSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchJavaArraySemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
     {
         bool handled = false;
         auto status = dispatchJavaCoreSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchJavaLocaleSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchJavaTextSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchJavaStringSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchJavaSystemSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchKotlinSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidOsSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidTextSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidContentSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidResourceSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidViewSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidWindowSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidWebkitSemantics(reference, request, result, handled);
         if (!status || handled) return status;
     }
 
@@ -400,8 +476,10 @@ core::Status AndroidExecutionContext::dispatchFramework(
     if (reference.name == "getApplicationContext" &&
         reference.prototypeDescriptor == "()Landroid/content/Context;" &&
         !request.argumentWords.empty() && request.argumentWords[0] != 0) {
+        auto status = initializeApplication();
+        if (!status) return status;
         result.kind = DexValueKind::ObjectReference;
-        result.bits = request.argumentWords[0];
+        result.bits = applicationHandle_;
         return core::Status::ok();
     }
 
