@@ -18,6 +18,36 @@ core::Status AndroidExecutionContext::dispatchConstructorSemantics(
         auto* receiver = mutableObject(request.argumentWords[0]);
         if (receiver == nullptr) return invalid("Android constructor receiver is invalid");
 
+        bool throwableConstructor = false;
+        auto throwableStatus = isDescriptorAssignableFrom(
+            "Ljava/lang/Throwable;", reference.classDescriptor, throwableConstructor);
+        if (!throwableStatus) return throwableStatus;
+        if (throwableConstructor &&
+            (reference.prototypeDescriptor == "()V" ||
+             reference.prototypeDescriptor == "(Ljava/lang/String;)V" ||
+             reference.prototypeDescriptor == "(Ljava/lang/Throwable;)V" ||
+             reference.prototypeDescriptor == "(Ljava/lang/String;Ljava/lang/Throwable;)V")) {
+            receiver->stringValue.clear();
+            receiver->relatedHandle = 0;
+            if ((reference.prototypeDescriptor == "(Ljava/lang/String;)V" ||
+                 reference.prototypeDescriptor == "(Ljava/lang/String;Ljava/lang/Throwable;)V") &&
+                request.argumentWords.size() >= 2 && request.argumentWords[1] != 0) {
+                const auto* message = object(request.argumentWords[1]);
+                if (message == nullptr || message->kind != AndroidObjectKind::String)
+                    return invalid("Throwable(String) requires a String message");
+                receiver->stringValue = message->stringValue;
+            }
+            if (reference.prototypeDescriptor == "(Ljava/lang/Throwable;)V" &&
+                request.argumentWords.size() == 2) {
+                receiver->relatedHandle = request.argumentWords[1];
+            } else if (reference.prototypeDescriptor == "(Ljava/lang/String;Ljava/lang/Throwable;)V" &&
+                       request.argumentWords.size() == 3) {
+                receiver->relatedHandle = request.argumentWords[2];
+            }
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+
         if ((reference.classDescriptor == "Landroid/os/Bundle;" ||
              reference.classDescriptor == "Landroid/os/BaseBundle;") &&
             reference.prototypeDescriptor == "()V") {
@@ -47,6 +77,32 @@ core::Status AndroidExecutionContext::dispatchConstructorSemantics(
                 return invalid("ComponentName(Context, Class) requires a java.lang.Class");
             receiver->stringValue = config_.packageName;
             receiver->textValue = klass->stringValue;
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (reference.classDescriptor == "Landroid/content/ComponentName;" &&
+            reference.prototypeDescriptor == "(Landroid/content/Context;Ljava/lang/String;)V" &&
+            request.argumentWords.size() == 3) {
+            if (request.argumentWords[1] == 0)
+                return invalid("ComponentName(Context, String) requires a non-null Context");
+            const auto* className = object(request.argumentWords[2]);
+            if (className == nullptr || className->kind != AndroidObjectKind::String)
+                return invalid("ComponentName(Context, String) requires a String class name");
+            receiver->stringValue = config_.packageName;
+            receiver->textValue = className->stringValue;
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (reference.classDescriptor == "Landroid/content/ComponentName;" &&
+            reference.prototypeDescriptor == "(Ljava/lang/String;Ljava/lang/String;)V" &&
+            request.argumentWords.size() == 3) {
+            const auto* packageName = object(request.argumentWords[1]);
+            const auto* className = object(request.argumentWords[2]);
+            if (packageName == nullptr || packageName->kind != AndroidObjectKind::String ||
+                className == nullptr || className->kind != AndroidObjectKind::String)
+                return invalid("ComponentName(String, String) requires String arguments");
+            receiver->stringValue = packageName->stringValue;
+            receiver->textValue = className->stringValue;
             result.kind = DexValueKind::Void;
             return core::Status::ok();
         }
@@ -141,6 +197,20 @@ core::Status AndroidExecutionContext::dispatchConstructorSemantics(
             reference.prototypeDescriptor == "(Ljava/lang/Object;)V" &&
             request.argumentWords.size() == 2) {
             receiver->relatedHandle = request.argumentWords[1];
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (reference.classDescriptor == "Landroid/util/Property;" &&
+            reference.prototypeDescriptor == "(Ljava/lang/Class;Ljava/lang/String;)V" &&
+            request.argumentWords.size() == 3) {
+            const auto* type = object(request.argumentWords[1]);
+            const auto* name = object(request.argumentWords[2]);
+            if (type == nullptr || type->kind != AndroidObjectKind::Class ||
+                name == nullptr || name->kind != AndroidObjectKind::String)
+                return invalid("android.util.Property constructor requires Class and String");
+            receiver->relatedHandle = request.argumentWords[1];
+            receiver->stringValue = name->stringValue;
+            receiver->textValue = type->stringValue;
             result.kind = DexValueKind::Void;
             return core::Status::ok();
         }

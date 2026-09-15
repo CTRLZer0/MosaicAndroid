@@ -56,6 +56,15 @@ struct DexStaticFieldValue {
     bool explicitValue = false;
 };
 
+struct DexFieldDefinition {
+    uint32_t fieldIndex = 0;
+    uint32_t accessFlags = 0;
+    bool staticField = false;
+    std::string classDescriptor;
+    std::string name;
+    std::string typeDescriptor;
+};
+
 struct DexMethodDefinition {
     uint32_t methodIndex = 0;
     uint32_t accessFlags = 0;
@@ -144,6 +153,15 @@ core::Status findDexDefinedMethod(std::span<const uint8_t> dex,
 core::Status enumerateDexDefinedMethods(std::span<const uint8_t> dex,
                                         std::string_view classDescriptor,
                                         std::vector<DexMethodDefinition>& out);
+
+core::Status findDexDefinedField(std::span<const uint8_t> dex,
+                                 std::string_view classDescriptor,
+                                 std::string_view fieldName,
+                                 DexFieldDefinition& out);
+
+core::Status enumerateDexDefinedFields(std::span<const uint8_t> dex,
+                                       std::string_view classDescriptor,
+                                       std::vector<DexFieldDefinition>& out);
 
 /// Finds a runtime-visible/build-visible DEX annotation attached directly to a
 /// method. The annotation payload is decoded from annotations_directory_item.

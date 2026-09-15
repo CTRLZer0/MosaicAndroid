@@ -7,7 +7,10 @@
 
 namespace mosaic::android::resource_detail {
 inline constexpr uint8_t kTypeReference = 0x01u;
+inline constexpr uint8_t kTypeFloat = 0x04u;
 inline constexpr uint8_t kTypeDimension = 0x05u;
+inline constexpr uint8_t kTypeFirstInt = 0x10u;
+inline constexpr uint8_t kTypeLastInt = 0x1fu;
 
 inline float complexToFloat(uint32_t complex) {
     static constexpr float kRadixMults[4] = {

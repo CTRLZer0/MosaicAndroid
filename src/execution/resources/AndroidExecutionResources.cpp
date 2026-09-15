@@ -3,6 +3,7 @@
 #include <mosaicandroid/resources/AndroidResourceTable.h>
 #include <mosaicandroid/execution/AndroidExecution.h>
 #include "../core/AndroidExecutionInternal.h"
+#include "AndroidExecutionResourceValue.h"
 
 namespace mosaic::android {
 using namespace execution_detail;
@@ -25,28 +26,10 @@ core::Status AndroidExecutionContext::inflateXmlNode(const AndroidBinaryXmlNode&
                                                      AndroidObjectHandle context,
                                                      AndroidObjectHandle& out) {
     out = 0;
-    if (node.name == "include") {
-        uint32_t layoutResource = 0;
-        uint32_t overrideID = 0;
-        for (const auto& attribute : node.attributes) {
-            if (attribute.name == "layout" && attribute.dataType == 0x01u)
-                layoutResource = attribute.data;
-            if ((attribute.resourceID == 0x010100d0u || attribute.name == "id") &&
-                (attribute.dataType == 0x01u || attribute.dataType == 0x10u ||
-                 attribute.dataType == 0x11u))
-                overrideID = attribute.data;
-        }
-        if (layoutResource == 0)
-            return invalid("Android <include> element has no layout resource");
-        auto status = inflateLayoutResource(layoutResource, context, out);
-        if (!status) return status;
-        if (overrideID != 0) {
-            auto* included = mutableObject(out);
-            if (included == nullptr) return invalid("Android included layout root is invalid");
-            included->viewID = overrideID;
-        }
-        return core::Status::ok();
-    }
+    if (node.name == "include")
+        return invalid("Android <include> requires parent-aware XML inflation");
+    if (node.name == "merge")
+        return invalid("Android <merge> requires parent-aware LayoutInflater inflation");
     const std::string descriptor = layoutDescriptor(node.name);
     if (descriptor.empty()) return invalid("Android layout element has no class descriptor");
     auto status = allocateObject(descriptor, out);
@@ -58,10 +41,11 @@ core::Status AndroidExecutionContext::inflateXmlNode(const AndroidBinaryXmlNode&
     info->contextHandle = context;
 
     // XML inflation constructs application/AndroidX View classes, not merely
-    // allocates them. Prefer the standard XML constructor (Context,AttributeSet)
-    // and fall back to the common framework-compatible variants. AttributeSet
-    // materialization is still pending, so a null AttributeSet is supplied;
-    // Android constructors are required to tolerate it.
+    // allocates them. Materialize the current binary-XML node as an AttributeSet
+    // so AppCompat/Material constructors can consume their real XML attributes.
+    AndroidObjectHandle attributeSet = 0;
+    status = materializeXmlAttributeSet(node, attributeSet);
+    if (!status) return status;
     const LoadedDex* constructorDex = nullptr;
     DexMethodDefinition constructor;
     struct ConstructorCandidate { std::string_view prototype; uint32_t words; };
@@ -78,7 +62,7 @@ core::Status AndroidExecutionContext::inflateXmlNode(const AndroidBinaryXmlNode&
             if (constructorStatus.code == core::StatusCode::NotFound) continue;
             return constructorStatus;
         }
-        DexRegister incoming[5] = {out, context, 0, 0, 0};
+        DexRegister incoming[5] = {out, context, attributeSet, 0, 0};
         DexResult constructorResult;
         constructorStatus = executeDefinedMethodInternal(
             *constructorDex, constructor,
@@ -108,14 +92,119 @@ core::Status AndroidExecutionContext::inflateXmlNode(const AndroidBinaryXmlNode&
         }
     }
     for (const auto& childNode : node.children) {
+        if (childNode.name == "include") {
+            uint32_t layoutResource = 0;
+            uint32_t overrideID = 0;
+            bool includeOverridesLayout = false;
+            for (const auto& attribute : childNode.attributes) {
+                if (attribute.name == "layout" && attribute.dataType == 0x01u)
+                    layoutResource = attribute.data;
+                if ((attribute.resourceID == 0x010100d0u || attribute.name == "id") &&
+                    (attribute.dataType == 0x01u || attribute.dataType == 0x10u ||
+                     attribute.dataType == 0x11u))
+                    overrideID = attribute.data;
+                if (attribute.resourceID == 0x010100f4u || attribute.resourceID == 0x010100f5u ||
+                    attribute.name == "layout_width" || attribute.name == "layout_height")
+                    includeOverridesLayout = true;
+            }
+            if (layoutResource == 0)
+                return invalid("Android <include> element has no layout resource");
+            if (resourceTable_ == nullptr)
+                return invalid("Android <include> requires resources.arsc");
+            std::string includedMember;
+            status = resourceTable_->resolveFilePath(layoutResource, includedMember);
+            if (!status) return status;
+            std::shared_ptr<AndroidBinaryXmlDocument> includedDocument;
+            status = AndroidBinaryXmlDocument::loadFromApk(
+                config_.apkPath, includedMember, includedDocument);
+            if (!status) return status;
+            if (includedDocument == nullptr || includedDocument->root() == nullptr)
+                return invalid("Android included layout has no root element");
+            const auto& includedRoot = *includedDocument->root();
+            if (includedRoot.name == "merge") {
+                for (const auto& mergedChildNode : includedRoot.children) {
+                    AndroidObjectHandle mergedChild = 0;
+                    status = inflateXmlNode(mergedChildNode, context, mergedChild);
+                    if (!status) return status;
+                    status = attachInflatedChild(out, mergedChild, mergedChildNode);
+                    if (!status) return status;
+                }
+                continue;
+            }
+            AndroidObjectHandle included = 0;
+            status = inflateXmlNode(includedRoot, context, included);
+            if (!status) return status;
+            if (overrideID != 0) {
+                auto* includedInfo = mutableObject(included);
+                if (includedInfo == nullptr) return invalid("Android included root became invalid");
+                includedInfo->viewID = overrideID;
+            }
+            status = attachInflatedChild(out, included, includedRoot);
+            if (!status) return status;
+            if (includeOverridesLayout) {
+                status = attachInflatedChild(out, included, childNode);
+                if (!status) return status;
+            }
+            continue;
+        }
         AndroidObjectHandle child = 0;
         status = inflateXmlNode(childNode, context, child);
         if (!status) return status;
-        info = mutableObject(out);
-        if (info == nullptr) return core::Status::error(core::StatusCode::InternalError,
-                                                        "Android layout parent was invalidated");
-        info->children.push_back(child);
+        status = attachInflatedChild(out, child, childNode);
+        if (!status) return status;
     }
+    return core::Status::ok();
+}
+
+core::Status AndroidExecutionContext::attachInflatedChild(
+    AndroidObjectHandle parent, AndroidObjectHandle child,
+    const AndroidBinaryXmlNode& childNode) {
+    auto* childInfo = mutableObject(child);
+    if (childInfo == nullptr || !isViewKind(childInfo->kind))
+        return invalid("Android inflated layout child is not a View");
+
+    AndroidObjectHandle layoutParams = 0;
+    auto status = ensureLayoutParamsForParent(parent, child, layoutParams);
+    if (!status) return status;
+    auto* params = mutableObject(layoutParams);
+    if (params == nullptr) return invalid("Android inflated LayoutParams normalization lost state");
+
+    auto readParamInt = [&](std::string_view keyName, int32_t fallback) -> int32_t {
+        const auto found = params->instanceFields.find(std::string(keyName));
+        return found == params->instanceFields.end()
+            ? fallback : static_cast<int32_t>(found->second.bits);
+    };
+    int32_t width = readParamInt("Landroid/view/ViewGroup$LayoutParams;->width:I", -2);
+    int32_t height = readParamInt("Landroid/view/ViewGroup$LayoutParams;->height:I", -2);
+    for (const auto& attribute : childNode.attributes) {
+        const bool widthAttr = attribute.resourceID == 0x010100f4u ||
+                               attribute.name == "layout_width";
+        const bool heightAttr = attribute.resourceID == 0x010100f5u ||
+                                attribute.name == "layout_height";
+        if (!widthAttr && !heightAttr) continue;
+        int32_t value = -2;
+        if (attribute.dataType == 0x05u)
+            value = resource_detail::dimensionPixelSize(attribute.data, config_.profile);
+        else if (attribute.dataType == 0x10u || attribute.dataType == 0x11u)
+            value = static_cast<int32_t>(attribute.data);
+        else if (attribute.rawValue == "match_parent" || attribute.rawValue == "fill_parent")
+            value = -1;
+        else if (attribute.rawValue == "wrap_content")
+            value = -2;
+        if (widthAttr) width = value;
+        else height = value;
+    }
+    params->instanceFields["Landroid/view/ViewGroup$LayoutParams;->width:I"] =
+        {DexValueKind::Int32, static_cast<uint32_t>(width)};
+    params->instanceFields["Landroid/view/ViewGroup$LayoutParams;->height:I"] =
+        {DexValueKind::Int32, static_cast<uint32_t>(height)};
+
+    auto* parentInfo = mutableObject(parent);
+    if (parentInfo == nullptr || !isViewKind(parentInfo->kind))
+        return invalid("Android inflated layout parent is invalid");
+    if (std::find(parentInfo->children.begin(), parentInfo->children.end(), child) ==
+        parentInfo->children.end())
+        parentInfo->children.push_back(child);
     return core::Status::ok();
 }
 
@@ -135,6 +224,47 @@ core::Status AndroidExecutionContext::inflateLayoutResource(uint32_t resourceID,
     if (!status) return status;
     if (document == nullptr || document->root() == nullptr) return invalid("Android layout resource has no root element");
     return inflateXmlNode(*document->root(), context, rootOut);
+}
+
+core::Status AndroidExecutionContext::inflateLayoutResourceForParent(
+    uint32_t resourceID, AndroidObjectHandle context, AndroidObjectHandle parent,
+    bool attach, AndroidObjectHandle& rootOut) {
+    rootOut = 0;
+    if (resourceTable_ == nullptr)
+        return core::Status::error(core::StatusCode::NotFound,
+                                   "Android application has no resources.arsc");
+    std::string member;
+    auto status = resourceTable_->resolveFilePath(resourceID, member);
+    if (!status) return status;
+    std::shared_ptr<AndroidBinaryXmlDocument> document;
+    status = AndroidBinaryXmlDocument::loadFromApk(config_.apkPath, member, document);
+    if (!status) return status;
+    if (document == nullptr || document->root() == nullptr)
+        return invalid("Android layout resource has no root element");
+    const auto& rootNode = *document->root();
+
+    if (rootNode.name == "merge") {
+        if (parent == 0 || !attach)
+            return invalid("Android <merge> requires a non-null root and attachToRoot=true");
+        for (const auto& childNode : rootNode.children) {
+            AndroidObjectHandle child = 0;
+            status = inflateXmlNode(childNode, context, child);
+            if (!status) return status;
+            status = attachInflatedChild(parent, child, childNode);
+            if (!status) return status;
+        }
+        rootOut = parent;
+        return core::Status::ok();
+    }
+
+    status = inflateXmlNode(rootNode, context, rootOut);
+    if (!status) return status;
+    if (attach && parent != 0) {
+        status = attachInflatedChild(parent, rootOut, rootNode);
+        if (!status) return status;
+        rootOut = parent;
+    }
+    return core::Status::ok();
 }
 
 AndroidObjectHandle AndroidExecutionContext::findViewById(AndroidObjectHandle root,

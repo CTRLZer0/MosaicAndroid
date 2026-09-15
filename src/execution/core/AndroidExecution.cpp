@@ -25,6 +25,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <string>
 #include <utility>
@@ -108,6 +110,25 @@ core::Status AndroidExecutionContext::allocateObject(std::string_view classDescr
     AndroidObjectInfo object;
     object.handle = static_cast<AndroidObjectHandle>(objects_.size() + 1u);
     object.kind = kindForDescriptor(classDescriptor);
+    if (object.kind == AndroidObjectKind::Generic && classDescriptor.front() == 'L') {
+        struct KindBase { std::string_view descriptor; AndroidObjectKind kind; };
+        static constexpr KindBase kBases[] = {
+            {"Landroid/app/Activity;", AndroidObjectKind::Activity},
+            {"Landroid/app/Application;", AndroidObjectKind::Application},
+            {"Landroid/widget/TextView;", AndroidObjectKind::TextView},
+            {"Landroid/view/SurfaceView;", AndroidObjectKind::SurfaceView},
+            {"Landroid/webkit/WebView;", AndroidObjectKind::WebView},
+            {"Landroid/view/View;", AndroidObjectKind::View},
+        };
+        for (const auto& base : kBases) {
+            bool assignable = false;
+            auto status = isDescriptorAssignableFrom(base.descriptor, classDescriptor, assignable);
+            if (!status) return status;
+            if (!assignable) continue;
+            object.kind = base.kind;
+            break;
+        }
+    }
     object.classDescriptor.assign(classDescriptor);
     objects_.push_back(std::move(object));
     out = objects_.back().handle;
@@ -402,7 +423,10 @@ core::Status AndroidExecutionContext::writeInstanceField(const LoadedDex& dex,
     auto status = cachedFieldReference(dex, fieldIndex, reference);
     if (!status) return status;
     auto* objectInfo = mutableObject(objectHandle);
-    if (objectInfo == nullptr) return invalid("Android instance field write uses null or invalid object");
+    if (objectInfo == nullptr) {
+        return invalid(std::string("Android instance field write uses null or invalid object: handle=") +
+                       std::to_string(objectHandle) + " field=" + fieldIdentity(reference));
+    }
     if (value.kind != valueKindForField(reference.typeDescriptor)) return invalid("Android instance field write value kind does not match field type");
     objectInfo->instanceFields[fieldIdentity(reference)] = value;
     return core::Status::ok();
@@ -467,7 +491,17 @@ core::Status AndroidExecutionContext::isInstanceOf(const LoadedDex& dex,
 
     // Application assignability follows both superclass and interface graphs,
     // matching ART rather than only walking the concrete superclass chain.
-    return isDescriptorAssignableFrom(target, value->classDescriptor, out);
+    status = isDescriptorAssignableFrom(target, value->classDescriptor, out);
+    if (!status) return status;
+    if (!out) {
+        if (const char* trace = std::getenv("MOSAIC_ANDROID_TYPECHECK_TRACE");
+            trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+            std::fprintf(stderr,
+                         "[android-typecheck] handle=%u actual=%s target=%s type_idx=%u\n",
+                         objectHandle, value->classDescriptor.c_str(), target.c_str(), typeIndex);
+        }
+    }
+    return core::Status::ok();
 }
 
 core::Status AndroidExecutionContext::newArray(const LoadedDex& dex,
@@ -559,9 +593,14 @@ core::Status AndroidExecutionContext::writeArrayElement(AndroidObjectHandle arra
     auto* array = mutableObject(arrayHandle);
     if (array == nullptr || array->kind != AndroidObjectKind::ObjectArray)
         return invalid("Android array write receiver is not an array");
-    if (index >= array->arrayElements.size())
-        return core::Status::error(core::StatusCode::InvalidArgument,
-                                   "Android array write would throw ArrayIndexOutOfBoundsException");
+    if (index >= array->arrayElements.size()) {
+        return core::Status::error(
+            core::StatusCode::InvalidArgument,
+            "Android array write would throw ArrayIndexOutOfBoundsException: handle=" +
+                std::to_string(arrayHandle) + " descriptor=" + array->arrayDescriptor +
+                " index=" + std::to_string(index) +
+                " length=" + std::to_string(array->arrayElements.size()));
+    }
     if (array->arrayElements[index].kind != value.kind)
         return invalid("Android array write value kind does not match component type");
     array->arrayElements[index] = value;

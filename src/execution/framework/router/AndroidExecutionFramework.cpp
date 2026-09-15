@@ -36,6 +36,25 @@ core::Status AndroidExecutionContext::dispatchFramework(
         bool handled = false;
         auto status = dispatchGeneratedAndroidFrameworkSemantics(reference, request, result, handled);
         if (!status || handled) return status;
+
+        const bool inheritedInstance = reference.name != "<init>" &&
+            (request.kind == DexInvokeKind::Virtual || request.kind == DexInvokeKind::Super ||
+             request.kind == DexInvokeKind::Interface) && !request.argumentWords.empty();
+        if (inheritedInstance) {
+            for (const std::string_view generatedBase :
+                 {std::string_view("Landroid/widget/ImageView;"),
+                  std::string_view("Landroid/view/View;")}) {
+                if (reference.classDescriptor == generatedBase) continue;
+                bool assignable = false;
+                status = isDescriptorAssignableFrom(generatedBase, reference.classDescriptor, assignable);
+                if (!status) return status;
+                if (!assignable) continue;
+                DexMethodReference inherited = reference;
+                inherited.classDescriptor.assign(generatedBase);
+                status = dispatchGeneratedAndroidFrameworkSemantics(inherited, request, result, handled);
+                if (!status || handled) return status;
+            }
+        }
     }
 #endif
 
@@ -179,7 +198,31 @@ core::Status AndroidExecutionContext::dispatchFramework(
 
     {
         bool handled = false;
+        auto status = dispatchAndroidUriSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidIntentSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidComponentNameSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
         auto status = dispatchAndroidTextSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidTextStyleSemantics(reference, request, result, handled);
         if (!status || handled) return status;
     }
 
@@ -191,7 +234,49 @@ core::Status AndroidExecutionContext::dispatchFramework(
 
     {
         bool handled = false;
+        auto status = dispatchAndroidLogSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidGravitySemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidSparseArraySemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidStateSetSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidXmlSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidContextStorageSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
         auto status = dispatchAndroidContentSemantics(reference, request, result, handled);
+        if (!status || handled) return status;
+    }
+
+    {
+        bool handled = false;
+        auto status = dispatchAndroidDatabaseSemantics(reference, request, result, handled);
         if (!status || handled) return status;
     }
 
@@ -461,11 +546,16 @@ core::Status AndroidExecutionContext::dispatchFramework(
             return invalid("TextView.setText(int) requires receiver and resource ID");
         }
         auto* view = mutableObject(request.argumentWords[0]);
-        if (view == nullptr || view->kind != AndroidObjectKind::TextView) {
-            return invalid("TextView.setText(int) receiver is not a TextView");
-        }
+        if (view == nullptr) return invalid("TextView.setText(int) receiver is invalid");
+        bool textViewReceiver = false;
+        auto status = isDescriptorAssignableFrom("Landroid/widget/TextView;",
+                                                 view->classDescriptor, textViewReceiver);
+        if (!status) return status;
+        if (!textViewReceiver)
+            return invalid("TextView.setText(int) receiver is not assignable to TextView: " +
+                           view->classDescriptor);
         std::string text;
-        auto status = resolveAndroidFrameworkString(request.argumentWords[1], text);
+        status = resolveAndroidFrameworkString(request.argumentWords[1], text);
         if (!status) {
             const auto decoded = decodeAndroidResourceID(request.argumentWords[1]);
             if (decoded.package == 0x7fu) {
@@ -485,9 +575,14 @@ core::Status AndroidExecutionContext::dispatchFramework(
             return invalid("TextView.setText requires receiver and CharSequence");
         }
         auto* view = mutableObject(request.argumentWords[0]);
-        if (view == nullptr || view->kind != AndroidObjectKind::TextView) {
-            return invalid("TextView.setText receiver is not a TextView");
-        }
+        if (view == nullptr) return invalid("TextView.setText receiver is invalid");
+        bool textViewReceiver = false;
+        auto status = isDescriptorAssignableFrom("Landroid/widget/TextView;",
+                                                 view->classDescriptor, textViewReceiver);
+        if (!status) return status;
+        if (!textViewReceiver)
+            return invalid("TextView.setText receiver is not assignable to TextView: " +
+                           view->classDescriptor);
         if (request.argumentWords[1] == 0) {
             view->textValue.clear();
         } else {
@@ -603,6 +698,19 @@ core::Status AndroidExecutionContext::dispatchFramework(
         result.kind = DexValueKind::ObjectReference;
         result.bits = applicationHandle_;
         return core::Status::ok();
+    }
+
+    const bool objectFallback = !request.argumentWords.empty() &&
+        ((reference.name == "hashCode" && reference.prototypeDescriptor == "()I") ||
+         (reference.name == "equals" && reference.prototypeDescriptor == "(Ljava/lang/Object;)Z") ||
+         (reference.name == "getClass" && reference.prototypeDescriptor == "()Ljava/lang/Class;") ||
+         (reference.name == "toString" && reference.prototypeDescriptor == "()Ljava/lang/String;"));
+    if (objectFallback && object(request.argumentWords[0]) != nullptr) {
+        DexMethodReference objectReference = reference;
+        objectReference.classDescriptor = "Ljava/lang/Object;";
+        bool handled = false;
+        auto status = dispatchJavaCoreSemantics(objectReference, request, result, handled);
+        if (!status || handled) return status;
     }
 
     return unsupported(std::string("Android framework method is not implemented yet: ") +

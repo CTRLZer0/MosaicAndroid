@@ -51,6 +51,56 @@ core::Status AndroidExecutionContext::dispatchAndroidResourceSemantics(
     };
 
     if (reference.classDescriptor == "Landroid/content/res/Resources;" &&
+        reference.name == "getInteger" && reference.prototypeDescriptor == "(I)I" &&
+        request.argumentWords.size() == 2) {
+        handled = true;
+        if (resourceTable_ == nullptr)
+            return core::Status::error(core::StatusCode::NotFound,
+                                       "Resources.getInteger has no resources.arsc table");
+        AndroidResourceValue value;
+        auto status = resourceTable_->resolveValue(request.argumentWords[1], value);
+        if (!status) return status;
+        if (value.dataType < kTypeFirstInt || value.dataType > kTypeLastInt)
+            return invalid("Resources.getInteger resource is not an integer TypedValue");
+        result = {DexValueKind::Int32, value.data};
+        return core::Status::ok();
+    }
+
+    if (reference.classDescriptor == "Landroid/content/res/Resources;" &&
+        reference.name == "getColorStateList" &&
+        (reference.prototypeDescriptor == "(I)Landroid/content/res/ColorStateList;" ||
+         reference.prototypeDescriptor ==
+             "(ILandroid/content/res/Resources$Theme;)Landroid/content/res/ColorStateList;") &&
+        (request.argumentWords.size() == 2 || request.argumentWords.size() == 3)) {
+        handled = true;
+        if (request.argumentWords[1] == 0)
+            return invalid("Resources.getColorStateList requires a non-zero resource ID");
+        if (request.argumentWords.size() == 3 && request.argumentWords[2] != 0) {
+            const auto* theme = object(request.argumentWords[2]);
+            if (theme == nullptr || theme->classDescriptor != "Landroid/content/res/Resources$Theme;")
+                return invalid("Resources.getColorStateList theme is invalid");
+        }
+        AndroidObjectHandle list = 0;
+        auto status = materializeColorStateList(0x01u, request.argumentWords[1], list);
+        if (!status) return status;
+        result = {DexValueKind::ObjectReference, list};
+        return core::Status::ok();
+    }
+
+    if (reference.classDescriptor == "Landroid/content/res/Resources;" &&
+        (reference.name == "getXml" || reference.name == "getLayout" ||
+         reference.name == "getAnimation") &&
+        reference.prototypeDescriptor == "(I)Landroid/content/res/XmlResourceParser;" &&
+        request.argumentWords.size() == 2) {
+        handled = true;
+        AndroidObjectHandle parser = 0;
+        auto status = materializeXmlResourceParser(request.argumentWords[1], parser);
+        if (!status) return status;
+        result = {DexValueKind::ObjectReference, parser};
+        return core::Status::ok();
+    }
+
+    if (reference.classDescriptor == "Landroid/content/res/Resources;" &&
         reference.name == "getSystem" &&
         reference.prototypeDescriptor == "()Landroid/content/res/Resources;" &&
         request.argumentWords.empty()) {
@@ -64,6 +114,120 @@ core::Status AndroidExecutionContext::dispatchAndroidResourceSemantics(
                 {DexValueKind::Int32, 1u};
         }
         result = {DexValueKind::ObjectReference, systemResourcesHandle_};
+        return core::Status::ok();
+    }
+
+    if (reference.name == "getTheme" &&
+        reference.prototypeDescriptor == "()Landroid/content/res/Resources$Theme;" &&
+        request.argumentWords.size() == 1) {
+        const AndroidObjectHandle contextHandle = request.argumentWords[0];
+        auto* context = mutableObject(contextHandle);
+        if (context == nullptr) return invalid("Context.getTheme receiver is invalid");
+        bool isContext = false;
+        auto status = isDescriptorAssignableFrom("Landroid/content/Context;",
+                                                 context->classDescriptor, isContext);
+        if (!status) return status;
+        if (!isContext) return core::Status::ok();
+        handled = true;
+        constexpr std::string_view kThemeField = "android.content.Context:theme";
+        if (const auto found = context->instanceFields.find(std::string(kThemeField));
+            found != context->instanceFields.end() && found->second.bits != 0) {
+            result = {DexValueKind::ObjectReference, found->second.bits};
+            return core::Status::ok();
+        }
+        AndroidObjectHandle themeHandle = 0;
+        status = allocateObject("Landroid/content/res/Resources$Theme;", themeHandle);
+        if (!status) return status;
+        auto* theme = mutableObject(themeHandle);
+        if (theme == nullptr) return invalid("Context.getTheme allocation lost state");
+        theme->contextHandle = contextHandle;
+        theme->intValue = static_cast<int32_t>(config_.themeResource);
+        context = mutableObject(contextHandle);
+        if (context == nullptr) return invalid("Context.getTheme receiver became invalid");
+        context->instanceFields[std::string(kThemeField)] =
+            {DexValueKind::ObjectReference, themeHandle};
+        result = {DexValueKind::ObjectReference, themeHandle};
+        return core::Status::ok();
+    }
+
+    if (reference.name == "setTheme" && reference.prototypeDescriptor == "(I)V" &&
+        request.argumentWords.size() == 2) {
+        const AndroidObjectHandle contextHandle = request.argumentWords[0];
+        auto* context = mutableObject(contextHandle);
+        if (context == nullptr) return invalid("Context.setTheme receiver is invalid");
+        bool isContext = false;
+        auto status = isDescriptorAssignableFrom("Landroid/content/Context;",
+                                                 context->classDescriptor, isContext);
+        if (!status) return status;
+        if (!isContext) return core::Status::ok();
+        handled = true;
+        config_.themeResource = request.argumentWords[1];
+        const auto found = context->instanceFields.find("android.content.Context:theme");
+        if (found != context->instanceFields.end() && found->second.bits != 0) {
+            auto* theme = mutableObject(static_cast<AndroidObjectHandle>(found->second.bits));
+            if (theme != nullptr) theme->intValue = static_cast<int32_t>(request.argumentWords[1]);
+        }
+        result.kind = DexValueKind::Void;
+        return core::Status::ok();
+    }
+
+    if (reference.classDescriptor == "Landroid/content/res/Resources$Theme;" &&
+        request.argumentWords.size() >= 1) {
+        auto* theme = mutableObject(request.argumentWords[0]);
+        if (theme == nullptr || theme->classDescriptor != "Landroid/content/res/Resources$Theme;")
+            return invalid("Resources.Theme receiver is invalid");
+        handled = true;
+        if (reference.name == "resolveAttribute" &&
+            reference.prototypeDescriptor == "(ILandroid/util/TypedValue;Z)Z" &&
+            request.argumentWords.size() == 4) {
+            const uint32_t attribute = request.argumentWords[1];
+            const AndroidObjectHandle targetHandle = request.argumentWords[2];
+            auto* target = mutableObject(targetHandle);
+            if (target == nullptr || target->classDescriptor != "Landroid/util/TypedValue;")
+                return invalid("Resources.Theme.resolveAttribute target is invalid");
+            if (resourceTable_ == nullptr || theme->intValue == 0) {
+                result = {DexValueKind::Int32, 0};
+                return core::Status::ok();
+            }
+            AndroidResourceValue value;
+            auto status = resourceTable_->resolveBagValue(
+                static_cast<uint32_t>(theme->intValue), attribute, value);
+            if (!status) {
+                if (status.code == core::StatusCode::NotFound) {
+                    result = {DexValueKind::Int32, 0};
+                    return core::Status::ok();
+                }
+                return status;
+            }
+            const bool resolveReferences = request.argumentWords[3] != 0;
+            if (value.dataType == 0x01u && value.data != 0 && resolveReferences) {
+                status = populateTypedValue(targetHandle, value.data, true);
+                if (!status) return status;
+            } else {
+                auto key = [](std::string_view name, std::string_view type) {
+                    return std::string("Landroid/util/TypedValue;->") + std::string(name) + ":" + std::string(type);
+                };
+                target->instanceFields[key("type", "I")] = {DexValueKind::Int32, value.dataType};
+                target->instanceFields[key("data", "I")] = {DexValueKind::Int32, value.data};
+                target->instanceFields[key("assetCookie", "I")] = {DexValueKind::Int32, 1};
+                target->instanceFields[key("resourceId", "I")] =
+                    {DexValueKind::Int32, value.dataType == 0x01u ? value.data : 0u};
+                target->instanceFields[key("changingConfigurations", "I")] = {DexValueKind::Int32, 0};
+                target->instanceFields[key("density", "I")] =
+                    {DexValueKind::Int32, config_.profile.densityDpi};
+                target->instanceFields[key("string", "Ljava/lang/CharSequence;")] =
+                    {DexValueKind::ObjectReference, 0};
+            }
+            result = {DexValueKind::Int32, 1};
+            return core::Status::ok();
+        }
+        if (reference.name == "applyStyle" && reference.prototypeDescriptor == "(IZ)V" &&
+            request.argumentWords.size() == 3) {
+            theme->intValue = static_cast<int32_t>(request.argumentWords[1]);
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        handled = false;
         return core::Status::ok();
     }
 

@@ -1,5 +1,8 @@
 #include "../../../core/AndroidExecutionInternal.h"
 
+#include <cstdio>
+#include <cstdlib>
+
 namespace mosaic::android {
 using namespace execution_detail;
 namespace {
@@ -27,13 +30,122 @@ void copyMargins(AndroidObjectInfo& dst, const AndroidObjectInfo& src) {
 }
 }
 
+core::Status AndroidExecutionContext::ensureLayoutParamsForParent(
+    AndroidObjectHandle parentHandle, AndroidObjectHandle childHandle,
+    AndroidObjectHandle& paramsOut) {
+    paramsOut = 0;
+    const auto* parent = object(parentHandle);
+    auto* child = mutableObject(childHandle);
+    if (parent == nullptr || !isViewKind(parent->kind))
+        return invalid("LayoutParams parent is not a ViewGroup-compatible View");
+    if (child == nullptr || !isViewKind(child->kind))
+        return invalid("LayoutParams child is not a View");
+
+    bool appBarParent = false;
+    bool recyclerParent = false;
+    bool frameParent = false;
+    bool linearParent = false;
+    auto status = isDescriptorAssignableFrom("Lcom/google/android/material/appbar/AppBarLayout;",
+                                             parent->classDescriptor, appBarParent);
+    if (!status) return status;
+    status = isDescriptorAssignableFrom("Landroidx/recyclerview/widget/RecyclerView;",
+                                        parent->classDescriptor, recyclerParent);
+    if (!status) return status;
+    status = isDescriptorAssignableFrom("Landroid/widget/FrameLayout;",
+                                        parent->classDescriptor, frameParent);
+    if (!status) return status;
+    status = isDescriptorAssignableFrom("Landroid/widget/LinearLayout;",
+                                        parent->classDescriptor, linearParent);
+    if (!status) return status;
+    const std::string_view expected = appBarParent
+        ? "Lcom/google/android/material/appbar/AppBarLayout$LayoutParams;"
+        : (recyclerParent ? "Landroidx/recyclerview/widget/RecyclerView$LayoutParams;"
+        : (frameParent ? "Landroid/widget/FrameLayout$LayoutParams;"
+        : (linearParent ? "Landroid/widget/LinearLayout$LayoutParams;"
+                        : "Landroid/view/ViewGroup$MarginLayoutParams;")));
+
+    AndroidObjectHandle existingHandle = 0;
+    if (const auto found = child->instanceFields.find("android.view.View:layoutParams");
+        found != child->instanceFields.end() &&
+        found->second.kind == DexValueKind::ObjectReference)
+        existingHandle = static_cast<AndroidObjectHandle>(found->second.bits);
+    const auto* existing = object(existingHandle);
+    std::unordered_map<std::string, DexResult> existingFields;
+    std::string existingDescriptor;
+    if (existing != nullptr) {
+        existingFields = existing->instanceFields;
+        existingDescriptor = existing->classDescriptor;
+    }
+    if (const char* trace = std::getenv("MOSAIC_ANDROID_LAYOUT_TRACE");
+        trace != nullptr && trace[0] != '\0' && trace[0] != '0') {
+        std::fprintf(stderr,
+                     "[android-layout] parent=%u:%s child=%u:%s existing=%u:%s expected=%.*s\n",
+                     parentHandle, parent->classDescriptor.c_str(), childHandle,
+                     child->classDescriptor.c_str(), existingHandle,
+                     existing != nullptr ? existing->classDescriptor.c_str() : "null",
+                     static_cast<int>(expected.size()), expected.data());
+    }
+    if (existing != nullptr) {
+        bool compatible = false;
+        status = isDescriptorAssignableFrom(expected, existingDescriptor, compatible);
+        if (!status) return status;
+        if (compatible) {
+            paramsOut = existingHandle;
+            child = mutableObject(childHandle);
+            child->instanceFields["android.view.View:parent"] =
+                {DexValueKind::ObjectReference, parentHandle};
+            return core::Status::ok();
+        }
+    }
+
+    status = allocateObject(expected, paramsOut);
+    if (!status) return status;
+    auto* params = mutableObject(paramsOut);
+    if (params == nullptr) return invalid("LayoutParams normalization lost allocation");
+    auto readInt = [&](std::string_view keyName, int32_t fallback) -> int32_t {
+        if (existingFields.empty()) return fallback;
+        const auto found = existingFields.find(std::string(keyName));
+        return found == existingFields.end()
+            ? fallback : static_cast<int32_t>(found->second.bits);
+    };
+    set(*params, kLayoutParams, "width",
+        readInt("Landroid/view/ViewGroup$LayoutParams;->width:I", -2));
+    set(*params, kLayoutParams, "height",
+        readInt("Landroid/view/ViewGroup$LayoutParams;->height:I", -2));
+    for (auto name : {"leftMargin", "topMargin", "rightMargin", "bottomMargin",
+                      "marginStart", "marginEnd"}) {
+        const std::string source = std::string(kMarginLayoutParams) + "->" + name + ":I";
+        set(*params, kMarginLayoutParams, name, readInt(source, 0));
+    }
+    if (frameParent)
+        params->instanceFields["Landroid/widget/FrameLayout$LayoutParams;->gravity:I"] =
+            {DexValueKind::Int32, static_cast<uint32_t>(-1)};
+    if (linearParent) {
+        params->instanceFields["Landroid/widget/LinearLayout$LayoutParams;->gravity:I"] =
+            {DexValueKind::Int32, static_cast<uint32_t>(-1)};
+        params->instanceFields["Landroid/widget/LinearLayout$LayoutParams;->weight:F"] =
+            {DexValueKind::Int32, 0u};
+    }
+    child = mutableObject(childHandle);
+    if (child == nullptr) return invalid("LayoutParams child became invalid during normalization");
+    child->instanceFields["android.view.View:layoutParams"] =
+        {DexValueKind::ObjectReference, paramsOut};
+    child->instanceFields["android.view.View:parent"] =
+        {DexValueKind::ObjectReference, parentHandle};
+    return core::Status::ok();
+}
+
 core::Status AndroidExecutionContext::dispatchAndroidLayoutParamsSemantics(
     const DexMethodReference& reference, const DexInvokeRequest& request,
     DexResult& result, bool& handled) {
     handled = false;
-    const bool base = reference.classDescriptor == kLayoutParams;
-    const bool margins = reference.classDescriptor == kMarginLayoutParams;
-    if ((!base && !margins) || request.argumentWords.empty()) return core::Status::ok();
+    bool base = false;
+    bool margins = false;
+    auto status = isDescriptorAssignableFrom(kLayoutParams, reference.classDescriptor, base);
+    if (!status) return status;
+    status = isDescriptorAssignableFrom(kMarginLayoutParams, reference.classDescriptor, margins);
+    if (!status) return status;
+    if (!base || request.argumentWords.empty()) return core::Status::ok();
     auto* params = mutableObject(request.argumentWords[0]);
     if (params == nullptr) return invalid("ViewGroup.LayoutParams receiver is invalid");
     handled = true;

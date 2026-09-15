@@ -150,8 +150,11 @@ core::Status interpretDexCode(const DexCodeItemView& code,
         out.dexPc = pc;
         out.opcode = opcode;
         if (pendingException.has_value() && pc == pendingExceptionPc && opcode != 0x0d) {
-            return invalidInstruction(out, pc, opcode,
-                                      "DEX catch handler must begin with move-exception");
+            // DEX handlers may ignore the thrown object entirely. move-exception is
+            // required only when bytecode consumes it; otherwise the handler begins
+            // directly with its first real instruction and the exception is discarded.
+            pendingException.reset();
+            pendingExceptionPc = std::numeric_limits<uint32_t>::max();
         }
 
         switch (opcode) {

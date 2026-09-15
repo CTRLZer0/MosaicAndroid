@@ -68,6 +68,25 @@ core::Status AndroidExecutionContext::dispatchAndroidContentSemantics(
     handled = false;
 
     if (reference.classDescriptor == "Landroid/content/Context;" &&
+        reference.name == "getClassLoader" &&
+        reference.prototypeDescriptor == "()Ljava/lang/ClassLoader;" &&
+        request.argumentWords.size() == 1) {
+        if (request.argumentWords[0] == 0 || object(request.argumentWords[0]) == nullptr)
+            return invalid("Context.getClassLoader receiver is invalid");
+        constexpr std::string_view kClassLoaderKey = "__mosaic_context_class_loader";
+        auto found = systemServiceHandles_.find(std::string(kClassLoaderKey));
+        if (found == systemServiceHandles_.end()) {
+            AndroidObjectHandle loader = 0;
+            auto status = allocateObject("Ljava/lang/ClassLoader;", loader);
+            if (!status) return status;
+            found = systemServiceHandles_.emplace(std::string(kClassLoaderKey), loader).first;
+        }
+        result = {DexValueKind::ObjectReference, found->second};
+        handled = true;
+        return core::Status::ok();
+    }
+
+    if (reference.classDescriptor == "Landroid/content/Context;" &&
         reference.name == "getSystemService" &&
         reference.prototypeDescriptor == "(Ljava/lang/String;)Ljava/lang/Object;" &&
         request.argumentWords.size() == 2) {

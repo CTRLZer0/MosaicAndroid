@@ -14,6 +14,33 @@ core::Status AndroidExecutionContext::dispatchAndroidOsSemantics(
     bool& handled) {
     handled = false;
 
+    if (reference.classDescriptor == "Landroid/os/Trace;") {
+        // AndroidX uses Trace only as instrumentation around framework work. Preserve
+        // the API contract without coupling guest execution to a host tracing backend.
+        if (reference.name == "beginSection" &&
+            reference.prototypeDescriptor == "(Ljava/lang/String;)V" &&
+            request.argumentWords.size() == 1) {
+            if (request.argumentWords[0] != 0 && object(request.argumentWords[0]) == nullptr)
+                return invalid("Trace.beginSection received an invalid String");
+            result.kind = DexValueKind::Void;
+            handled = true;
+            return core::Status::ok();
+        }
+        if (reference.name == "endSection" &&
+            reference.prototypeDescriptor == "()V" && request.argumentWords.empty()) {
+            result.kind = DexValueKind::Void;
+            handled = true;
+            return core::Status::ok();
+        }
+        if (reference.name == "isEnabled" &&
+            reference.prototypeDescriptor == "()Z" && request.argumentWords.empty()) {
+            result = {DexValueKind::Int32, 0u};
+            handled = true;
+            return core::Status::ok();
+        }
+        return core::Status::ok();
+    }
+
     if (reference.classDescriptor == "Landroid/os/Environment;") {
         if (reference.name == "getExternalStorageDirectory" &&
             reference.prototypeDescriptor == "()Ljava/io/File;" &&

@@ -15,7 +15,8 @@ core::Status AndroidExecutionContext::dispatchJavaDequeSemantics(
         auto* deque = mutableObject(request.argumentWords[0]);
         if (deque == nullptr) return invalid("java.util.Deque receiver is invalid");
         if ((reference.name == "add" || reference.name == "addLast" || reference.name == "offer" ||
-             reference.name == "offerLast") && request.argumentWords.size() == 2 &&
+             reference.name == "offerLast" || reference.name == "put" || reference.name == "putLast") &&
+            request.argumentWords.size() == 2 &&
             (reference.prototypeDescriptor == "(Ljava/lang/Object;)Z" ||
              reference.prototypeDescriptor == "(Ljava/lang/Object;)V")) {
             deque->objectList.push_back(request.argumentWords[1]);
@@ -23,7 +24,8 @@ core::Status AndroidExecutionContext::dispatchJavaDequeSemantics(
             result.bits = result.kind == DexValueKind::Int32 ? 1u : 0u;
             return core::Status::ok();
         }
-        if ((reference.name == "addFirst" || reference.name == "offerFirst" || reference.name == "push") &&
+        if ((reference.name == "addFirst" || reference.name == "offerFirst" || reference.name == "push" ||
+             reference.name == "putFirst") &&
             request.argumentWords.size() == 2 &&
             (reference.prototypeDescriptor == "(Ljava/lang/Object;)Z" ||
              reference.prototypeDescriptor == "(Ljava/lang/Object;)V")) {
@@ -33,11 +35,13 @@ core::Status AndroidExecutionContext::dispatchJavaDequeSemantics(
             return core::Status::ok();
         }
         if ((reference.name == "removeFirst" || reference.name == "pop" || reference.name == "poll" ||
-             reference.name == "pollFirst" || reference.name == "getFirst" || reference.name == "peek" ||
-             reference.name == "peekFirst" || reference.name == "element") &&
+             reference.name == "pollFirst" || reference.name == "take" || reference.name == "takeFirst" ||
+             reference.name == "getFirst" || reference.name == "peek" || reference.name == "peekFirst" ||
+             reference.name == "element") &&
             reference.prototypeDescriptor == "()Ljava/lang/Object;") {
             const bool removing = reference.name == "removeFirst" || reference.name == "pop" ||
-                                  reference.name == "poll" || reference.name == "pollFirst";
+                                  reference.name == "poll" || reference.name == "pollFirst" ||
+                                  reference.name == "take" || reference.name == "takeFirst";
             if (deque->objectList.empty()) {
                 if (reference.name == "poll" || reference.name == "pollFirst" ||
                     reference.name == "peek" || reference.name == "peekFirst") {
@@ -50,10 +54,11 @@ core::Status AndroidExecutionContext::dispatchJavaDequeSemantics(
             result.kind = DexValueKind::ObjectReference; result.bits = value;
             return core::Status::ok();
         }
-        if ((reference.name == "removeLast" || reference.name == "pollLast" ||
+        if ((reference.name == "removeLast" || reference.name == "pollLast" || reference.name == "takeLast" ||
              reference.name == "getLast" || reference.name == "peekLast") &&
             reference.prototypeDescriptor == "()Ljava/lang/Object;") {
-            const bool removing = reference.name == "removeLast" || reference.name == "pollLast";
+            const bool removing = reference.name == "removeLast" || reference.name == "pollLast" ||
+                                  reference.name == "takeLast";
             if (deque->objectList.empty()) {
                 if (reference.name == "pollLast" || reference.name == "peekLast") {
                     result.kind = DexValueKind::ObjectReference; result.bits = 0; return core::Status::ok();

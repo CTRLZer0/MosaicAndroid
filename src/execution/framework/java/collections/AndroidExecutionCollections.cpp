@@ -397,6 +397,34 @@ core::Status AndroidExecutionContext::dispatchJavaCollectionSemantics(
             result.kind = DexValueKind::Void;
             return core::Status::ok();
         }
+        if (reference.name == "toArray" &&
+            reference.prototypeDescriptor == "([Ljava/lang/Object;)[Ljava/lang/Object;" &&
+            request.argumentWords.size() == 2) {
+            const auto* destination = object(request.argumentWords[1]);
+            if (destination == nullptr || destination->arrayDescriptor.size() < 2 ||
+                destination->arrayDescriptor.front() != '[' ||
+                (destination->arrayDescriptor[1] != 'L' && destination->arrayDescriptor[1] != '['))
+                return invalid("java.util.List.toArray requires an object array");
+            AndroidObjectHandle outputHandle = request.argumentWords[1];
+            if (destination->arrayElements.size() < list->objectList.size()) {
+                auto status = allocateObject(destination->arrayDescriptor, outputHandle);
+                if (!status) return status;
+                auto* output = mutableObject(outputHandle);
+                if (output == nullptr) return invalid("java.util.List.toArray allocation lost state");
+                output->kind = AndroidObjectKind::ObjectArray;
+                output->arrayDescriptor = destination->arrayDescriptor;
+                output->arrayElements.assign(list->objectList.size(),
+                                             {DexValueKind::ObjectReference, 0u});
+            }
+            auto* output = mutableObject(outputHandle);
+            if (output == nullptr) return invalid("java.util.List.toArray output is invalid");
+            for (size_t index = 0; index < list->objectList.size(); ++index)
+                output->arrayElements[index] = {DexValueKind::ObjectReference, list->objectList[index]};
+            if (output->arrayElements.size() > list->objectList.size())
+                output->arrayElements[list->objectList.size()] = {DexValueKind::ObjectReference, 0u};
+            result = {DexValueKind::ObjectReference, outputHandle};
+            return core::Status::ok();
+        }
         if ((reference.name == "iterator" && reference.prototypeDescriptor == "()Ljava/util/Iterator;") ||
             (reference.name == "listIterator" && reference.prototypeDescriptor == "()Ljava/util/ListIterator;")) {
             AndroidObjectHandle iterator = 0;

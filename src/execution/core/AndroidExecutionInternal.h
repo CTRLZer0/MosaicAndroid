@@ -110,7 +110,14 @@ inline bool isJavaSetDescriptor(std::string_view descriptor) noexcept {
 inline bool isJavaDequeDescriptor(std::string_view descriptor) noexcept {
     return descriptor == "Ljava/util/Queue;" ||
            descriptor == "Ljava/util/Deque;" ||
-           descriptor == "Ljava/util/ArrayDeque;";
+           descriptor == "Ljava/util/ArrayDeque;" ||
+           descriptor == "Ljava/util/concurrent/BlockingQueue;" ||
+           descriptor == "Ljava/util/concurrent/BlockingDeque;" ||
+           descriptor == "Ljava/util/concurrent/SynchronousQueue;" ||
+           descriptor == "Ljava/util/concurrent/ArrayBlockingQueue;" ||
+           descriptor == "Ljava/util/concurrent/LinkedBlockingQueue;" ||
+           descriptor == "Ljava/util/concurrent/LinkedBlockingDeque;" ||
+           descriptor == "Ljava/util/concurrent/ConcurrentLinkedQueue;";
 }
 
 inline std::string fieldIdentity(const DexFieldReference& reference) {

@@ -114,6 +114,78 @@ core::Status AndroidExecutionContext::dispatchAndroidAppSemantics(
         return core::Status::ok();
     }
 
+    if (activity && reference.name == "getLayoutInflater" &&
+        reference.prototypeDescriptor == "()Landroid/view/LayoutInflater;" &&
+        request.argumentWords.size() == 1) {
+        AndroidObjectHandle inflater = 0;
+        auto status = layoutInflaterForContext(request.argumentWords[0], inflater);
+        if (!status) return status;
+        handled = true;
+        result = {DexValueKind::ObjectReference, inflater};
+        return core::Status::ok();
+    }
+
+    if (activity && reference.name == "getIntent" &&
+        reference.prototypeDescriptor == "()Landroid/content/Intent;" &&
+        request.argumentWords.size() == 1) {
+        auto* activityObject = mutableObject(request.argumentWords[0]);
+        if (activityObject == nullptr) return invalid("Activity.getIntent receiver is invalid");
+        handled = true;
+        constexpr std::string_view key = "android.app.Activity:intent";
+        if (auto found = activityObject->instanceFields.find(std::string(key));
+            found != activityObject->instanceFields.end() &&
+            found->second.kind == DexValueKind::ObjectReference && found->second.bits != 0) {
+            result = found->second;
+            return core::Status::ok();
+        }
+
+        const std::string activityDescriptor = activityObject->classDescriptor;
+        AndroidObjectHandle action = 0;
+        auto status = internString("android.intent.action.MAIN", action);
+        if (!status) return status;
+        AndroidObjectHandle component = 0;
+        status = allocateObject("Landroid/content/ComponentName;", component);
+        if (!status) return status;
+        auto* componentState = mutableObject(component);
+        if (componentState == nullptr) return invalid("Activity launch ComponentName allocation lost state");
+        componentState->stringValue = config_.packageName;
+        componentState->textValue = activityDescriptor;
+
+        AndroidObjectHandle intent = 0;
+        status = allocateObject("Landroid/content/Intent;", intent);
+        if (!status) return status;
+        auto* intentState = mutableObject(intent);
+        if (intentState == nullptr) return invalid("Activity launch Intent allocation lost state");
+        intentState->instanceFields["android.content.Intent:action"] =
+            {DexValueKind::ObjectReference, action};
+        intentState->instanceFields["android.content.Intent:component"] =
+            {DexValueKind::ObjectReference, component};
+
+        activityObject = mutableObject(request.argumentWords[0]);
+        if (activityObject == nullptr) return invalid("Activity became invalid while creating launch Intent");
+        activityObject->instanceFields[std::string(key)] =
+            {DexValueKind::ObjectReference, intent};
+        result = {DexValueKind::ObjectReference, intent};
+        return core::Status::ok();
+    }
+
+    if (activity && reference.name == "setIntent" &&
+        reference.prototypeDescriptor == "(Landroid/content/Intent;)V" &&
+        request.argumentWords.size() == 2) {
+        auto* activityObject = mutableObject(request.argumentWords[0]);
+        if (activityObject == nullptr) return invalid("Activity.setIntent receiver is invalid");
+        if (request.argumentWords[1] != 0) {
+            const auto* intent = object(request.argumentWords[1]);
+            if (intent == nullptr || intent->classDescriptor != "Landroid/content/Intent;")
+                return invalid("Activity.setIntent requires an Intent");
+        }
+        activityObject->instanceFields["android.app.Activity:intent"] =
+            {DexValueKind::ObjectReference, request.argumentWords[1]};
+        handled = true;
+        result.kind = DexValueKind::Void;
+        return core::Status::ok();
+    }
+
     if (activity && reference.name == "getTitle" &&
         reference.prototypeDescriptor == "()Ljava/lang/CharSequence;" &&
         request.argumentWords.size() == 1) {

@@ -51,6 +51,33 @@ core::Status AndroidExecutionContext::ensureWindowDecorView(
     return core::Status::ok();
 }
 
+core::Status AndroidExecutionContext::layoutInflaterForContext(
+    AndroidObjectHandle context, AndroidObjectHandle& out) {
+    out = 0;
+    const auto* contextObject = object(context);
+    if (context == 0 || contextObject == nullptr)
+        return invalid("LayoutInflater requires a valid Context");
+    bool assignable = false;
+    auto status = isDescriptorAssignableFrom(
+        "Landroid/content/Context;", contextObject->classDescriptor, assignable);
+    if (!status) return status;
+    if (!assignable) return invalid("LayoutInflater requires a Context");
+    if (auto found = layoutInflaterByContext_.find(context);
+        found != layoutInflaterByContext_.end()) {
+        out = found->second;
+        return core::Status::ok();
+    }
+    AndroidObjectHandle inflater = 0;
+    status = allocateObject("Landroid/view/LayoutInflater;", inflater);
+    if (!status) return status;
+    auto* state = mutableObject(inflater);
+    if (state == nullptr) return invalid("LayoutInflater allocation lost state");
+    state->contextHandle = context;
+    layoutInflaterByContext_.emplace(context, inflater);
+    out = inflater;
+    return core::Status::ok();
+}
+
 core::Status AndroidExecutionContext::dispatchAndroidViewSemantics(
     const DexMethodReference& reference, const DexInvokeRequest& request,
     DexResult& result, bool& handled) {
@@ -183,30 +210,12 @@ core::Status AndroidExecutionContext::dispatchAndroidViewSemantics(
         return core::Status::ok();
     handled = true;
 
-    auto validContext = [&](AndroidObjectHandle handle) -> bool {
-        if (handle == 0 || object(handle) == nullptr) return false;
-        bool assignable = false;
-        const auto status = isDescriptorAssignableFrom(
-            "Landroid/content/Context;", object(handle)->classDescriptor, assignable);
-        return static_cast<bool>(status) && assignable;
-    };
-
     if (reference.name == "from" &&
         reference.prototypeDescriptor == "(Landroid/content/Context;)Landroid/view/LayoutInflater;" &&
         request.argumentWords.size() == 1) {
-        const AndroidObjectHandle context = request.argumentWords[0];
-        if (!validContext(context)) return invalid("LayoutInflater.from requires a Context");
-        if (auto found = layoutInflaterByContext_.find(context); found != layoutInflaterByContext_.end()) {
-            result = {DexValueKind::ObjectReference, found->second};
-            return core::Status::ok();
-        }
         AndroidObjectHandle inflater = 0;
-        auto status = allocateObject("Landroid/view/LayoutInflater;", inflater);
+        auto status = layoutInflaterForContext(request.argumentWords[0], inflater);
         if (!status) return status;
-        auto* state = mutableObject(inflater);
-        if (state == nullptr) return invalid("LayoutInflater allocation lost state");
-        state->contextHandle = context;
-        layoutInflaterByContext_.emplace(context, inflater);
         result = {DexValueKind::ObjectReference, inflater};
         return core::Status::ok();
     }
@@ -253,16 +262,26 @@ core::Status AndroidExecutionContext::dispatchAndroidViewSemantics(
     if (reference.name == "cloneInContext" &&
         reference.prototypeDescriptor == "(Landroid/content/Context;)Landroid/view/LayoutInflater;" &&
         request.argumentWords.size() == 2) {
-        if (!validContext(request.argumentWords[1]))
+        const AndroidObjectHandle context = request.argumentWords[1];
+        const auto* contextObject = object(context);
+        if (context == 0 || contextObject == nullptr)
             return invalid("LayoutInflater.cloneInContext requires a Context");
+        bool assignable = false;
+        auto status = isDescriptorAssignableFrom(
+            "Landroid/content/Context;", contextObject->classDescriptor, assignable);
+        if (!status) return status;
+        if (!assignable) return invalid("LayoutInflater.cloneInContext requires a Context");
+
+        const AndroidObjectHandle factory = inflater->factoryHandle;
+        const AndroidObjectHandle factory2 = inflater->factory2Handle;
         AndroidObjectHandle clone = 0;
-        auto status = allocateObject("Landroid/view/LayoutInflater;", clone);
+        status = allocateObject("Landroid/view/LayoutInflater;", clone);
         if (!status) return status;
         auto* state = mutableObject(clone);
         if (state == nullptr) return invalid("LayoutInflater clone allocation lost state");
-        state->contextHandle = request.argumentWords[1];
-        state->factoryHandle = inflater->factoryHandle;
-        state->factory2Handle = inflater->factory2Handle;
+        state->contextHandle = context;
+        state->factoryHandle = factory;
+        state->factory2Handle = factory2;
         result = {DexValueKind::ObjectReference, clone};
         return core::Status::ok();
     }
@@ -278,15 +297,10 @@ core::Status AndroidExecutionContext::dispatchAndroidViewSemantics(
         const AndroidObjectHandle parent = request.argumentWords[2];
         const bool attach = inflate3 ? request.argumentWords[3] != 0 : parent != 0;
         AndroidObjectHandle view = 0;
-        auto status = inflateLayoutResource(resourceId, inflater->contextHandle, view);
+        auto status = inflateLayoutResourceForParent(
+            resourceId, inflater->contextHandle, parent, attach, view);
         if (!status) return status;
-        if (attach && parent != 0) {
-            auto* parentView = mutableObject(parent);
-            if (parentView == nullptr || !isViewKind(parentView->kind))
-                return invalid("LayoutInflater.inflate root is not a ViewGroup-compatible View");
-            parentView->children.push_back(view);
-        }
-        result = {DexValueKind::ObjectReference, attach && parent != 0 ? parent : view};
+        result = {DexValueKind::ObjectReference, view};
         return core::Status::ok();
     }
 

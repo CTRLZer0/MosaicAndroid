@@ -173,7 +173,17 @@ core::Status dispatchArrayWrite(DexInterpreterDelegate* delegate,
                                 DexInterpreterOutcome& out) {
     if (delegate == nullptr) return missingDelegate(out, pc, opcode, "DEX array write requires a runtime delegate");
     auto status = delegate->writeArrayElement(array, index, value);
-    if (!status) markRuntimeError(out, pc, opcode);
+    if (!status) {
+        markRuntimeError(out, pc, opcode);
+        status.message += " (dexPc=" + std::to_string(pc) +
+                          ", opcode=0x" + [] (uint8_t value) {
+                              constexpr char hex[] = "0123456789abcdef";
+                              std::string text(2, '0');
+                              text[0] = hex[(value >> 4u) & 0x0fu];
+                              text[1] = hex[value & 0x0fu];
+                              return text;
+                          }(opcode) + ")";
+    }
     return status;
 }
 

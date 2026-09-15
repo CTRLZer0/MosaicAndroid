@@ -1,6 +1,9 @@
 #include <mosaicandroid/resources/AndroidResourceTable.h>
 #include "../../../core/AndroidExecutionInternal.h"
 
+#include <array>
+#include <bit>
+
 namespace mosaic::android {
 using namespace execution_detail;
 namespace {
@@ -24,6 +27,34 @@ core::Status AndroidExecutionContext::dispatchAndroidTypedValueSemantics(
     auto* value = mutableObject(request.argumentWords[0]);
     if (value == nullptr || value->classDescriptor != kTypedValue)
         return invalid("android.util.TypedValue receiver is invalid");
+
+    if (reference.name == "getFraction" && reference.prototypeDescriptor == "(FF)F" &&
+        request.argumentWords.size() == 3) {
+        const auto typeIt = value->instanceFields.find(field("type", "I"));
+        const auto dataIt = value->instanceFields.find(field("data", "I"));
+        if (typeIt == value->instanceFields.end() || dataIt == value->instanceFields.end() ||
+            typeIt->second.bits != 0x06u)
+            return invalid("TypedValue.getFraction requires TYPE_FRACTION");
+        const uint32_t data = static_cast<uint32_t>(dataIt->second.bits);
+        static constexpr std::array<float, 4> kRadixMultipliers{
+            1.0f / 256.0f,
+            1.0f / 32768.0f,
+            1.0f / 8388608.0f,
+            1.0f / 2147483648.0f,
+        };
+        const int32_t mantissa = static_cast<int32_t>(data & 0xffffff00u);
+        const uint32_t radix = (data >> 4u) & 0x3u;
+        const uint32_t unit = data & 0xfu;
+        const float fraction = static_cast<float>(mantissa) * kRadixMultipliers[radix];
+        const float base = std::bit_cast<float>(request.argumentWords[1]);
+        const float parentBase = std::bit_cast<float>(request.argumentWords[2]);
+        float resolved = 0.0f;
+        if (unit == 0u) resolved = fraction * base;
+        else if (unit == 1u) resolved = fraction * parentBase;
+        else return invalid("TypedValue.getFraction received unsupported fraction unit");
+        result = {DexValueKind::Int32, std::bit_cast<uint32_t>(resolved)};
+        return core::Status::ok();
+    }
 
     if (reference.name == "<init>" && reference.prototypeDescriptor == "()V") {
         value->instanceFields.clear();

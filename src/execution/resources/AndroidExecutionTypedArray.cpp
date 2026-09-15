@@ -29,41 +29,89 @@ core::Status AndroidExecutionContext::dispatchAndroidTypedArraySemantics(
     const bool obtainStyle = reference.name == "obtainStyledAttributes" &&
         reference.prototypeDescriptor == "(I[I)Landroid/content/res/TypedArray;" &&
         request.argumentWords.size() == 3;
-    if (obtain1 || obtain2 || obtain4 || obtainStyle) {
+    const bool obtainResources = reference.name == "obtainAttributes" &&
+        reference.prototypeDescriptor ==
+            "(Landroid/util/AttributeSet;[I)Landroid/content/res/TypedArray;" &&
+        request.argumentWords.size() == 3;
+    if (obtain1 || obtain2 || obtain4 || obtainStyle || obtainResources) {
         if (request.argumentWords[0] == 0)
-            return invalid("Context.obtainStyledAttributes receiver is null");
-        const auto* context = object(request.argumentWords[0]);
-        if (context == nullptr) return invalid("Context.obtainStyledAttributes receiver is invalid");
+            return invalid("obtainStyledAttributes receiver is null");
+        const auto* receiver = object(request.argumentWords[0]);
+        if (receiver == nullptr) return invalid("obtainStyledAttributes receiver is invalid");
+
         bool isContext = false;
         auto status = isDescriptorAssignableFrom("Landroid/content/Context;",
-                                                 context->classDescriptor, isContext);
+                                                 receiver->classDescriptor, isContext);
         if (!status) return status;
-        if (!isContext) return core::Status::ok();
-        const AndroidObjectHandle attrs = request.argumentWords[obtain1 ? 1 : 2];
-        const uint32_t styleResource = obtainStyle ? request.argumentWords[1] : config_.themeResource;
-        const auto* attrArray = object(attrs);
-        if (attrArray == nullptr || attrArray->kind != AndroidObjectKind::ObjectArray ||
-            attrArray->arrayDescriptor != "[I")
-            return invalid("Context.obtainStyledAttributes requires an int[] styleable");
+        const bool isTheme = receiver->classDescriptor == "Landroid/content/res/Resources$Theme;";
+        const bool isResources = receiver->classDescriptor == "Landroid/content/res/Resources;";
+        if (!isContext && !isTheme && !isResources) return core::Status::ok();
+        if (obtainResources && !isResources) return core::Status::ok();
+
+        const AndroidObjectHandle styleableHandle = request.argumentWords[
+            (obtain1 ? 1 : 2)];
+        const auto* styleable = object(styleableHandle);
+        if (styleable == nullptr || styleable->kind != AndroidObjectKind::ObjectArray ||
+            styleable->arrayDescriptor != "[I")
+            return invalid("obtainStyledAttributes requires an int[] styleable");
+
+        AndroidObjectHandle attributeSetHandle = 0;
+        if (obtain2 || obtain4 || obtainResources) attributeSetHandle = request.argumentWords[1];
+        const AndroidObjectInfo* attributeSet = attributeSetHandle == 0 ? nullptr : object(attributeSetHandle);
+        if (attributeSetHandle != 0 && attributeSet == nullptr)
+            return invalid("obtainStyledAttributes AttributeSet is invalid");
+
+        uint32_t styleResource = config_.themeResource;
+        if (obtainStyle) styleResource = request.argumentWords[1];
+        else if (isTheme) styleResource = static_cast<uint32_t>(receiver->intValue);
+        else if (isResources) styleResource = 0;
+        if (obtain4 && request.argumentWords[4] != 0) styleResource = request.argumentWords[4];
+
         AndroidObjectHandle typedArray = 0;
         status = allocateObject("Landroid/content/res/TypedArray;", typedArray);
         if (!status) return status;
         auto* state = mutableObject(typedArray);
-        state->relatedHandle = attrs;
-        if (resourceTable_ != nullptr && styleResource != 0) {
-            for (uint32_t index = 0; index < attrArray->arrayElements.size(); ++index) {
-                const DexResult attr = attrArray->arrayElements[index];
-                if (attr.kind != DexValueKind::Int32 || attr.bits == 0) continue;
-                AndroidResourceValue value;
-                auto valueStatus = resourceTable_->resolveBagValue(
-                    styleResource, static_cast<uint32_t>(attr.bits), value);
-                if (!valueStatus) {
-                    if (valueStatus.code == core::StatusCode::NotFound) continue;
-                    return valueStatus;
+        if (state == nullptr) return invalid("TypedArray allocation lost state");
+        state->relatedHandle = styleableHandle;
+
+        const AndroidObjectInfo* xmlNode = nullptr;
+        if (attributeSet != nullptr &&
+            attributeSet->classDescriptor == "Landroid/content/res/XmlResourceParser;" &&
+            attributeSet->iteratorIndex < attributeSet->objectList.size()) {
+            const auto* event = object(attributeSet->objectList[attributeSet->iteratorIndex]);
+            if (event != nullptr && event->intValue == 2 && event->relatedHandle != 0)
+                xmlNode = object(event->relatedHandle);
+        }
+
+        for (uint32_t index = 0; index < styleable->arrayElements.size(); ++index) {
+            const DexResult attr = styleable->arrayElements[index];
+            if (attr.kind != DexValueKind::Int32 || attr.bits == 0) continue;
+            const uint32_t attributeID = static_cast<uint32_t>(attr.bits);
+            bool populated = false;
+            if (xmlNode != nullptr) {
+                for (const auto attributeHandle : xmlNode->objectList) {
+                    const auto* xmlAttribute = object(attributeHandle);
+                    if (xmlAttribute == nullptr || xmlAttribute->viewID != attributeID) continue;
+                    state = mutableObject(typedArray);
+                    if (state == nullptr) return invalid("TypedArray became invalid while reading XML attrs");
+                    state->indexedValues[index] =
+                        {DexValueKind::Int32, static_cast<uint32_t>(xmlAttribute->longValue)};
+                    state->indexedValueTypes[index] = static_cast<uint8_t>(xmlAttribute->intValue);
+                    populated = true;
+                    break;
                 }
-                state->indexedValues[index] = {DexValueKind::Int32, value.data};
-                state->indexedValueTypes[index] = value.dataType;
             }
+            if (populated || resourceTable_ == nullptr || styleResource == 0) continue;
+            AndroidResourceValue value;
+            auto valueStatus = resourceTable_->resolveBagValue(styleResource, attributeID, value);
+            if (!valueStatus) {
+                if (valueStatus.code == core::StatusCode::NotFound) continue;
+                return valueStatus;
+            }
+            state = mutableObject(typedArray);
+            if (state == nullptr) return invalid("TypedArray became invalid while reading style bag");
+            state->indexedValues[index] = {DexValueKind::Int32, value.data};
+            state->indexedValueTypes[index] = value.dataType;
         }
         result = {DexValueKind::ObjectReference, typedArray};
         handled = true;
@@ -189,6 +237,36 @@ core::Status AndroidExecutionContext::dispatchAndroidTypedArraySemantics(
         return core::Status::ok();
     }
 
+    if (reference.name == "getFloat" &&
+        reference.prototypeDescriptor == "(IF)F" && request.argumentWords.size() == 3) {
+        const uint32_t index = request.argumentWords[1];
+        const auto found = typedArray->indexedValues.find(index);
+        if (found == typedArray->indexedValues.end()) {
+            result = {DexValueKind::Int32, request.argumentWords[2]};
+            return core::Status::ok();
+        }
+        uint32_t data = static_cast<uint32_t>(found->second.bits);
+        uint8_t type = typedArray->indexedValueTypes.contains(index)
+            ? typedArray->indexedValueTypes.at(index) : 0u;
+        if (type == kTypeReference && resourceTable_ != nullptr) {
+            AndroidResourceValue resolved;
+            auto status = resourceTable_->resolveValue(data, resolved);
+            if (!status) return status;
+            data = resolved.data;
+            type = resolved.dataType;
+        }
+        float value = 0.0f;
+        if (type == kTypeFloat) {
+            value = std::bit_cast<float>(data);
+        } else if (type >= kTypeFirstInt && type <= kTypeLastInt) {
+            value = static_cast<float>(static_cast<int32_t>(data));
+        } else {
+            return invalid("TypedArray.getFloat requires TYPE_FLOAT or integer-compatible data");
+        }
+        result = {DexValueKind::Int32, std::bit_cast<uint32_t>(value)};
+        return core::Status::ok();
+    }
+
     const bool intDefault =
         (reference.name == "getResourceId" || reference.name == "getInt" ||
          reference.name == "getInteger" || reference.name == "getColor" ||
@@ -204,7 +282,12 @@ core::Status AndroidExecutionContext::dispatchAndroidTypedArraySemantics(
         uint32_t value = static_cast<uint32_t>(found->second.bits);
         const uint8_t dataType = typedArray->indexedValueTypes.contains(index)
             ? typedArray->indexedValueTypes.at(index) : 0u;
-        if (reference.name == "getColor" && dataType == 0x01u && resourceTable_ != nullptr) {
+        if (reference.name == "getResourceId") {
+            result = {DexValueKind::Int32,
+                      dataType == kTypeReference ? value : request.argumentWords[2]};
+            return core::Status::ok();
+        }
+        if (reference.name == "getColor" && dataType == kTypeReference && resourceTable_ != nullptr) {
             AndroidResourceValue resolved;
             auto status = resourceTable_->resolveValue(value, resolved);
             if (!status) return status;

@@ -26,6 +26,8 @@ std::span<const std::string_view> frameworkDirectSupertypes(std::string_view des
     static constexpr std::array contextThemeWrapper{"Landroid/content/ContextWrapper;"sv};
     static constexpr std::array contextWrapper{"Landroid/content/Context;"sv};
     static constexpr std::array textView{"Landroid/view/View;"sv};
+    static constexpr std::array imageView{"Landroid/view/View;"sv};
+    static constexpr std::array imageButton{"Landroid/widget/ImageView;"sv};
     static constexpr std::array surfaceView{"Landroid/view/View;"sv};
     static constexpr std::array viewGroup{"Landroid/view/View;"sv};
     static constexpr std::array frameLayout{"Landroid/view/ViewGroup;"sv};
@@ -35,16 +37,35 @@ std::span<const std::string_view> frameworkDirectSupertypes(std::string_view des
     static constexpr std::array linearLayout{"Landroid/view/ViewGroup;"sv};
     static constexpr std::array decorView{"Landroid/view/ViewGroup;"sv};
     static constexpr std::array string{"Ljava/lang/Object;"sv, "Ljava/lang/CharSequence;"sv};
+    static constexpr std::array throwable{"Ljava/lang/Object;"sv};
+    static constexpr std::array exception{"Ljava/lang/Throwable;"sv};
+    static constexpr std::array runtimeException{"Ljava/lang/Exception;"sv};
+    static constexpr std::array indexOutOfBoundsException{"Ljava/lang/RuntimeException;"sv};
+    static constexpr std::array reflectiveOperationException{"Ljava/lang/Exception;"sv};
+    static constexpr std::array characterStyle{"Ljava/lang/Object;"sv, "Landroid/text/style/UpdateAppearance;"sv};
+    static constexpr std::array metricAffectingSpan{"Landroid/text/style/CharacterStyle;"sv, "Landroid/text/style/UpdateLayout;"sv};
+    static constexpr std::array clickableSpan{"Landroid/text/style/CharacterStyle;"sv};
+    static constexpr std::array replacementSpan{"Landroid/text/style/MetricAffectingSpan;"sv};
+    static constexpr std::array simpleCharacterSpan{"Landroid/text/style/CharacterStyle;"sv};
+    static constexpr std::array simpleMetricSpan{"Landroid/text/style/MetricAffectingSpan;"sv};
+    static constexpr std::array urlSpan{"Landroid/text/style/ClickableSpan;"sv};
+    static constexpr std::array imageSpan{"Landroid/text/style/ReplacementSpan;"sv};
     static constexpr std::array drawable{"Landroid/graphics/drawable/Drawable;"sv};
     static constexpr std::array valueAnimator{"Landroid/animation/Animator;"sv};
     static constexpr std::array objectAnimator{"Landroid/animation/ValueAnimator;"sv};
     static constexpr std::array animatorSet{"Landroid/animation/Animator;"sv};
+    static constexpr std::array xmlResourceParser{
+        "Lorg/xmlpull/v1/XmlPullParser;"sv, "Landroid/util/AttributeSet;"sv};
+    static constexpr std::array uri{
+        "Landroid/os/Parcelable;"sv, "Ljava/lang/Comparable;"sv};
     static constexpr std::array<std::string_view, 0> empty{};
     if (descriptor == "Landroid/app/Activity;") return activity;
     if (descriptor == "Landroid/app/Application;") return application;
     if (descriptor == "Landroid/view/ContextThemeWrapper;") return contextThemeWrapper;
     if (descriptor == "Landroid/content/ContextWrapper;") return contextWrapper;
     if (descriptor == "Landroid/widget/TextView;") return textView;
+    if (descriptor == "Landroid/widget/ImageView;") return imageView;
+    if (descriptor == "Landroid/widget/ImageButton;") return imageButton;
     if (descriptor == "Landroid/view/SurfaceView;") return surfaceView;
     if (descriptor == "Landroid/view/ViewGroup;") return viewGroup;
     if (descriptor == "Landroid/widget/FrameLayout;") return frameLayout;
@@ -54,9 +75,44 @@ std::span<const std::string_view> frameworkDirectSupertypes(std::string_view des
     if (descriptor == "Landroid/widget/LinearLayout;") return linearLayout;
     if (descriptor == "Lcom/android/internal/policy/DecorView;") return decorView;
     if (descriptor == "Ljava/lang/String;") return string;
+    if (descriptor == "Ljava/lang/Throwable;") return throwable;
+    if (descriptor == "Ljava/lang/Exception;") return exception;
+    if (descriptor == "Ljava/lang/RuntimeException;" ||
+        descriptor == "Ljava/lang/NullPointerException;" ||
+        descriptor == "Ljava/lang/IllegalArgumentException;" ||
+        descriptor == "Ljava/lang/IllegalStateException;" ||
+        descriptor == "Ljava/lang/ClassCastException;" ||
+        descriptor == "Ljava/lang/ArithmeticException;" ||
+        descriptor == "Ljava/lang/ArrayStoreException;" ||
+        descriptor == "Ljava/lang/UnsupportedOperationException;" ||
+        descriptor == "Ljava/lang/SecurityException;") return runtimeException;
+    if (descriptor == "Ljava/lang/IndexOutOfBoundsException;") return runtimeException;
+    if (descriptor == "Ljava/lang/ArrayIndexOutOfBoundsException;" ||
+        descriptor == "Ljava/lang/StringIndexOutOfBoundsException;") return indexOutOfBoundsException;
+    if (descriptor == "Ljava/lang/ReflectiveOperationException;") return exception;
+    if (descriptor == "Ljava/lang/NoSuchFieldException;" ||
+        descriptor == "Ljava/lang/NoSuchMethodException;") return reflectiveOperationException;
+    if (descriptor == "Landroid/text/style/CharacterStyle;") return characterStyle;
+    if (descriptor == "Landroid/text/style/MetricAffectingSpan;") return metricAffectingSpan;
+    if (descriptor == "Landroid/text/style/ClickableSpan;") return clickableSpan;
+    if (descriptor == "Landroid/text/style/ReplacementSpan;") return replacementSpan;
+    if (descriptor == "Landroid/text/style/ForegroundColorSpan;" ||
+        descriptor == "Landroid/text/style/BackgroundColorSpan;" ||
+        descriptor == "Landroid/text/style/StrikethroughSpan;" ||
+        descriptor == "Landroid/text/style/UnderlineSpan;") return simpleCharacterSpan;
+    if (descriptor == "Landroid/text/style/StyleSpan;" ||
+        descriptor == "Landroid/text/style/RelativeSizeSpan;" ||
+        descriptor == "Landroid/text/style/SubscriptSpan;" ||
+        descriptor == "Landroid/text/style/SuperscriptSpan;" ||
+        descriptor == "Landroid/text/style/TypefaceSpan;" ||
+        descriptor == "Landroid/text/style/TextAppearanceSpan;") return simpleMetricSpan;
+    if (descriptor == "Landroid/text/style/URLSpan;") return urlSpan;
+    if (descriptor == "Landroid/text/style/ImageSpan;") return imageSpan;
     if (descriptor == "Landroid/animation/ValueAnimator;") return valueAnimator;
     if (descriptor == "Landroid/animation/ObjectAnimator;") return objectAnimator;
     if (descriptor == "Landroid/animation/AnimatorSet;") return animatorSet;
+    if (descriptor == "Landroid/content/res/XmlResourceParser;") return xmlResourceParser;
+    if (descriptor == "Landroid/net/Uri;") return uri;
     if (descriptor == "Landroid/graphics/drawable/VectorDrawable;" ||
         descriptor == "Landroid/graphics/drawable/AnimatedVectorDrawable;" ||
         descriptor == "Landroid/graphics/drawable/BitmapDrawable;" ||
@@ -220,8 +276,18 @@ core::Status AndroidExecutionContext::isDescriptorAssignableFrom(
         out = true;
         return core::Status::ok();
     }
+    std::string cacheKey;
+    cacheKey.reserve(targetDescriptor.size() + sourceDescriptor.size() + 1);
+    cacheKey.append(targetDescriptor);
+    cacheKey.push_back('\0');
+    cacheKey.append(sourceDescriptor);
+    if (const auto cached = assignabilityCache_.find(cacheKey); cached != assignabilityCache_.end()) {
+        out = cached->second;
+        return core::Status::ok();
+    }
     if (sourceDescriptor.front() == '[' || targetDescriptor.front() == '[') {
         out = sourceDescriptor == targetDescriptor;
+        assignabilityCache_[std::move(cacheKey)] = out;
         return core::Status::ok();
     }
 
@@ -234,6 +300,7 @@ core::Status AndroidExecutionContext::isDescriptorAssignableFrom(
         if (!visited.insert(current).second) continue;
         if (current == targetDescriptor) {
             out = true;
+            assignabilityCache_[std::move(cacheKey)] = true;
             return core::Status::ok();
         }
         const LoadedDex* owner = nullptr;
@@ -253,6 +320,7 @@ core::Status AndroidExecutionContext::isDescriptorAssignableFrom(
     if (!pending.empty())
         return core::Status::error(core::StatusCode::ResourceExhausted,
                                    "Android assignability graph exceeds safety limit");
+    assignabilityCache_[std::move(cacheKey)] = false;
     return core::Status::ok();
 }
 

@@ -1,5 +1,7 @@
 #include "../../../../core/AndroidExecutionInternal.h"
 
+#include <chrono>
+
 namespace mosaic::android {
 using namespace execution_detail;
 
@@ -9,6 +11,23 @@ core::Status AndroidExecutionContext::dispatchJavaSystemSemantics(
     handled = false;
     if (reference.classDescriptor != "Ljava/lang/System;")
         return core::Status::ok();
+
+    if (reference.name == "currentTimeMillis" &&
+        reference.prototypeDescriptor == "()J" && request.argumentWords.empty()) {
+        const auto now = std::chrono::system_clock::now().time_since_epoch();
+        const auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+        result = {DexValueKind::Wide64, static_cast<uint64_t>(millis)};
+        handled = true;
+        return core::Status::ok();
+    }
+    if (reference.name == "nanoTime" &&
+        reference.prototypeDescriptor == "()J" && request.argumentWords.empty()) {
+        const auto now = std::chrono::steady_clock::now().time_since_epoch();
+        const auto nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
+        result = {DexValueKind::Wide64, static_cast<uint64_t>(nanos)};
+        handled = true;
+        return core::Status::ok();
+    }
 
     if (reference.name == "arraycopy" &&
         reference.prototypeDescriptor ==

@@ -143,6 +143,40 @@
     },
     {
       "class": "Landroid/view/View;",
+      "name": "getPivotX",
+      "prototype": "()F",
+      "recipe": "property-get",
+      "kind": "float",
+      "field": "pivotX",
+      "default": 0.0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setPivotX",
+      "prototype": "(F)V",
+      "recipe": "property-set",
+      "kind": "float",
+      "field": "pivotX"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "getPivotY",
+      "prototype": "()F",
+      "recipe": "property-get",
+      "kind": "float",
+      "field": "pivotY",
+      "default": 0.0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setPivotY",
+      "prototype": "(F)V",
+      "recipe": "property-set",
+      "kind": "float",
+      "field": "pivotY"
+    },
+    {
+      "class": "Landroid/view/View;",
       "name": "getRotation",
       "prototype": "()F",
       "recipe": "property-get",
@@ -313,6 +347,15 @@
     },
     {
       "class": "Landroid/view/View;",
+      "name": "isInEditMode",
+      "prototype": "()Z",
+      "recipe": "property-get",
+      "kind": "bool",
+      "field": "inEditMode",
+      "default": 0
+    },
+    {
+      "class": "Landroid/view/View;",
       "name": "isEnabled",
       "prototype": "()Z",
       "recipe": "property-get",
@@ -445,6 +488,565 @@
       "recipe": "property-set",
       "kind": "object",
       "field": "drawable"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "round",
+      "prototype": "(D)J",
+      "recipe": "static-math",
+      "kind": "round-double"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "round",
+      "prototype": "(F)I",
+      "recipe": "static-math",
+      "kind": "round-float"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "abs",
+      "prototype": "(D)D",
+      "recipe": "static-math",
+      "kind": "unary-double",
+      "operation": "abs"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "acos",
+      "prototype": "(D)D",
+      "recipe": "static-math",
+      "kind": "unary-double",
+      "operation": "acos"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "asin",
+      "prototype": "(D)D",
+      "recipe": "static-math",
+      "kind": "unary-double",
+      "operation": "asin"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "atan",
+      "prototype": "(D)D",
+      "recipe": "static-math",
+      "kind": "unary-double",
+      "operation": "atan"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "cbrt",
+      "prototype": "(D)D",
+      "recipe": "static-math",
+      "kind": "unary-double",
+      "operation": "cbrt"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "ceil",
+      "prototype": "(D)D",
+      "recipe": "static-math",
+      "kind": "unary-double",
+      "operation": "ceil"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "cos",
+      "prototype": "(D)D",
+      "recipe": "static-math",
+      "kind": "unary-double",
+      "operation": "cos"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "exp",
+      "prototype": "(D)D",
+      "recipe": "static-math",
+      "kind": "unary-double",
+      "operation": "exp"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "floor",
+      "prototype": "(D)D",
+      "recipe": "static-math",
+      "kind": "unary-double",
+      "operation": "floor"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "log",
+      "prototype": "(D)D",
+      "recipe": "static-math",
+      "kind": "unary-double",
+      "operation": "log"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "log10",
+      "prototype": "(D)D",
+      "recipe": "static-math",
+      "kind": "unary-double",
+      "operation": "log10"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "log1p",
+      "prototype": "(D)D",
+      "recipe": "static-math",
+      "kind": "unary-double",
+      "operation": "log1p"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "sin",
+      "prototype": "(D)D",
+      "recipe": "static-math",
+      "kind": "unary-double",
+      "operation": "sin"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "sqrt",
+      "prototype": "(D)D",
+      "recipe": "static-math",
+      "kind": "unary-double",
+      "operation": "sqrt"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "tan",
+      "prototype": "(D)D",
+      "recipe": "static-math",
+      "kind": "unary-double",
+      "operation": "tan"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "toDegrees",
+      "prototype": "(D)D",
+      "recipe": "static-math",
+      "kind": "unary-double",
+      "operation": "to-degrees"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "toRadians",
+      "prototype": "(D)D",
+      "recipe": "static-math",
+      "kind": "unary-double",
+      "operation": "to-radians"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "atan2",
+      "prototype": "(DD)D",
+      "recipe": "static-math",
+      "kind": "binary-double",
+      "operation": "atan2"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "hypot",
+      "prototype": "(DD)D",
+      "recipe": "static-math",
+      "kind": "binary-double",
+      "operation": "hypot"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "pow",
+      "prototype": "(DD)D",
+      "recipe": "static-math",
+      "kind": "binary-double",
+      "operation": "pow"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "nextAfter",
+      "prototype": "(DD)D",
+      "recipe": "static-math",
+      "kind": "binary-double",
+      "operation": "next-after"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "signum",
+      "prototype": "(D)D",
+      "recipe": "static-math",
+      "kind": "signum-double"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "signum",
+      "prototype": "(F)F",
+      "recipe": "static-math",
+      "kind": "signum-float"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "abs",
+      "prototype": "(F)F",
+      "recipe": "static-math",
+      "kind": "abs-float"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "abs",
+      "prototype": "(I)I",
+      "recipe": "static-math",
+      "kind": "abs-int"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "abs",
+      "prototype": "(J)J",
+      "recipe": "static-math",
+      "kind": "abs-long"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "max",
+      "prototype": "(DD)D",
+      "recipe": "static-math",
+      "kind": "max-double"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "max",
+      "prototype": "(FF)F",
+      "recipe": "static-math",
+      "kind": "max-float"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "max",
+      "prototype": "(II)I",
+      "recipe": "static-math",
+      "kind": "max-int"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "max",
+      "prototype": "(JJ)J",
+      "recipe": "static-math",
+      "kind": "max-long"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "min",
+      "prototype": "(DD)D",
+      "recipe": "static-math",
+      "kind": "min-double"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "min",
+      "prototype": "(FF)F",
+      "recipe": "static-math",
+      "kind": "min-float"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "min",
+      "prototype": "(II)I",
+      "recipe": "static-math",
+      "kind": "min-int"
+    },
+    {
+      "class": "Ljava/lang/Math;",
+      "name": "min",
+      "prototype": "(JJ)J",
+      "recipe": "static-math",
+      "kind": "min-long"
+    },
+    {
+      "class": "Landroid/widget/ImageView;",
+      "name": "setScaleType",
+      "prototype": "(Landroid/widget/ImageView$ScaleType;)V",
+      "recipe": "property-set",
+      "kind": "object",
+      "field": "scaleType"
+    },
+    {
+      "class": "Landroid/widget/ImageView;",
+      "name": "getScaleType",
+      "prototype": "()Landroid/widget/ImageView$ScaleType;",
+      "recipe": "property-get",
+      "kind": "object",
+      "field": "scaleType"
+    },
+    {
+      "class": "Landroid/widget/ImageView;",
+      "name": "setImageMatrix",
+      "prototype": "(Landroid/graphics/Matrix;)V",
+      "recipe": "property-set",
+      "kind": "object",
+      "field": "imageMatrix"
+    },
+    {
+      "class": "Landroid/widget/ImageView;",
+      "name": "getImageMatrix",
+      "prototype": "()Landroid/graphics/Matrix;",
+      "recipe": "property-get",
+      "kind": "object",
+      "field": "imageMatrix"
+    },
+    {
+      "class": "Landroid/graphics/drawable/Drawable;",
+      "name": "getAlpha",
+      "prototype": "()I",
+      "recipe": "property-get",
+      "kind": "int",
+      "field": "alpha",
+      "default": 255
+    },
+    {
+      "class": "Landroid/graphics/drawable/Drawable;",
+      "name": "setAlpha",
+      "prototype": "(I)V",
+      "recipe": "property-set",
+      "kind": "int",
+      "field": "alpha"
+    },
+    {
+      "class": "Landroid/graphics/drawable/Drawable;",
+      "name": "isAutoMirrored",
+      "prototype": "()Z",
+      "recipe": "property-get",
+      "kind": "bool",
+      "field": "autoMirrored",
+      "default": 0
+    },
+    {
+      "class": "Landroid/graphics/drawable/Drawable;",
+      "name": "setAutoMirrored",
+      "prototype": "(Z)V",
+      "recipe": "property-set",
+      "kind": "bool",
+      "field": "autoMirrored"
+    },
+    {
+      "class": "Landroid/graphics/drawable/Drawable;",
+      "name": "getColorFilter",
+      "prototype": "()Landroid/graphics/ColorFilter;",
+      "recipe": "property-get",
+      "kind": "object",
+      "field": "colorFilter"
+    },
+    {
+      "class": "Landroid/graphics/drawable/Drawable;",
+      "name": "setColorFilter",
+      "prototype": "(Landroid/graphics/ColorFilter;)V",
+      "recipe": "property-set",
+      "kind": "object",
+      "field": "colorFilter",
+      "objectType": "Landroid/graphics/ColorFilter;"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "getAccessibilityLiveRegion",
+      "prototype": "()I",
+      "recipe": "property-get",
+      "kind": "int",
+      "field": "accessibilityLiveRegion",
+      "default": 0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "getAccessibilityPaneTitle",
+      "prototype": "()Ljava/lang/CharSequence;",
+      "recipe": "property-get",
+      "kind": "object",
+      "field": "accessibilityPaneTitle"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "getContentDescription",
+      "prototype": "()Ljava/lang/CharSequence;",
+      "recipe": "property-get",
+      "kind": "object",
+      "field": "contentDescription"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "getNextClusterForwardId",
+      "prototype": "()I",
+      "recipe": "property-get",
+      "kind": "int",
+      "field": "nextClusterForwardId",
+      "default": -1
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "isAccessibilityHeading",
+      "prototype": "()Z",
+      "recipe": "property-get",
+      "kind": "bool",
+      "field": "accessibilityHeading",
+      "default": 0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "isFocusedByDefault",
+      "prototype": "()Z",
+      "recipe": "property-get",
+      "kind": "bool",
+      "field": "focusedByDefault",
+      "default": 0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "isNestedScrollingEnabled",
+      "prototype": "()Z",
+      "recipe": "property-get",
+      "kind": "bool",
+      "field": "nestedScrollingEnabled",
+      "default": 0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "isScreenReaderFocusable",
+      "prototype": "()Z",
+      "recipe": "property-get",
+      "kind": "bool",
+      "field": "screenReaderFocusable",
+      "default": 0
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setAccessibilityHeading",
+      "prototype": "(Z)V",
+      "recipe": "property-set",
+      "kind": "bool",
+      "field": "accessibilityHeading"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setAccessibilityLiveRegion",
+      "prototype": "(I)V",
+      "recipe": "property-set",
+      "kind": "int",
+      "field": "accessibilityLiveRegion"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setAccessibilityPaneTitle",
+      "prototype": "(Ljava/lang/CharSequence;)V",
+      "recipe": "property-set",
+      "kind": "object",
+      "field": "accessibilityPaneTitle",
+      "objectType": "Ljava/lang/CharSequence;"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setContentDescription",
+      "prototype": "(Ljava/lang/CharSequence;)V",
+      "recipe": "property-set",
+      "kind": "object",
+      "field": "contentDescription",
+      "objectType": "Ljava/lang/CharSequence;"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setFocusedByDefault",
+      "prototype": "(Z)V",
+      "recipe": "property-set",
+      "kind": "bool",
+      "field": "focusedByDefault"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setNestedScrollingEnabled",
+      "prototype": "(Z)V",
+      "recipe": "property-set",
+      "kind": "bool",
+      "field": "nestedScrollingEnabled"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setNextClusterForwardId",
+      "prototype": "(I)V",
+      "recipe": "property-set",
+      "kind": "int",
+      "field": "nextClusterForwardId"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setScreenReaderFocusable",
+      "prototype": "(Z)V",
+      "recipe": "property-set",
+      "kind": "bool",
+      "field": "screenReaderFocusable"
+    },
+    {
+      "class": "Landroid/view/View;",
+      "name": "setTooltipText",
+      "prototype": "(Ljava/lang/CharSequence;)V",
+      "recipe": "property-set",
+      "kind": "object",
+      "field": "tooltipText",
+      "objectType": "Ljava/lang/CharSequence;"
+    }
+  ],
+  "staticFields": [
+    {
+      "class": "Landroid/widget/ImageView$ScaleType;",
+      "name": "MATRIX",
+      "type": "Landroid/widget/ImageView$ScaleType;",
+      "recipe": "enum-object",
+      "ordinal": 0
+    },
+    {
+      "class": "Landroid/widget/ImageView$ScaleType;",
+      "name": "FIT_XY",
+      "type": "Landroid/widget/ImageView$ScaleType;",
+      "recipe": "enum-object",
+      "ordinal": 1
+    },
+    {
+      "class": "Landroid/widget/ImageView$ScaleType;",
+      "name": "FIT_START",
+      "type": "Landroid/widget/ImageView$ScaleType;",
+      "recipe": "enum-object",
+      "ordinal": 2
+    },
+    {
+      "class": "Landroid/widget/ImageView$ScaleType;",
+      "name": "FIT_CENTER",
+      "type": "Landroid/widget/ImageView$ScaleType;",
+      "recipe": "enum-object",
+      "ordinal": 3
+    },
+    {
+      "class": "Landroid/widget/ImageView$ScaleType;",
+      "name": "FIT_END",
+      "type": "Landroid/widget/ImageView$ScaleType;",
+      "recipe": "enum-object",
+      "ordinal": 4
+    },
+    {
+      "class": "Landroid/widget/ImageView$ScaleType;",
+      "name": "CENTER",
+      "type": "Landroid/widget/ImageView$ScaleType;",
+      "recipe": "enum-object",
+      "ordinal": 5
+    },
+    {
+      "class": "Landroid/widget/ImageView$ScaleType;",
+      "name": "CENTER_CROP",
+      "type": "Landroid/widget/ImageView$ScaleType;",
+      "recipe": "enum-object",
+      "ordinal": 6
+    },
+    {
+      "class": "Landroid/widget/ImageView$ScaleType;",
+      "name": "CENTER_INSIDE",
+      "type": "Landroid/widget/ImageView$ScaleType;",
+      "recipe": "enum-object",
+      "ordinal": 7
     }
   ]
 }

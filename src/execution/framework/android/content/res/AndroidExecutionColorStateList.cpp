@@ -132,6 +132,46 @@ core::Status AndroidExecutionContext::dispatchAndroidColorStateListSemantics(
         if (!status) return status;
         result = {DexValueKind::ObjectReference, handle}; handled = true; return core::Status::ok();
     }
+    if (reference.name == "<init>" && reference.prototypeDescriptor == "([[I[I)V" &&
+        request.argumentWords.size() == 3) {
+        auto* list = mutableObject(request.argumentWords[0]);
+        const auto* states = object(request.argumentWords[1]);
+        const auto* colors = object(request.argumentWords[2]);
+        if (list == nullptr || states == nullptr || colors == nullptr ||
+            states->arrayDescriptor != "[[I" || colors->arrayDescriptor != "[I")
+            return invalid("ColorStateList constructor requires int[][] states and int[] colors");
+        if (states->arrayElements.size() != colors->arrayElements.size())
+            return invalid("ColorStateList state/color arrays have different lengths");
+
+        std::vector<AndroidObjectHandle> stateSpecs;
+        stateSpecs.reserve(states->arrayElements.size());
+        uint32_t defaultColor = colors->arrayElements.empty()
+            ? 0xffff0000u : static_cast<uint32_t>(colors->arrayElements.front().bits);
+        bool haveExplicitDefault = false;
+        for (size_t index = 0; index < states->arrayElements.size(); ++index) {
+            const auto stateValue = states->arrayElements[index];
+            const auto colorValue = colors->arrayElements[index];
+            if (stateValue.kind != DexValueKind::ObjectReference ||
+                colorValue.kind != DexValueKind::Int32)
+                return invalid("ColorStateList constructor array element types are invalid");
+            const auto stateHandle = static_cast<AndroidObjectHandle>(stateValue.bits);
+            const auto* stateSpec = object(stateHandle);
+            if (stateSpec == nullptr || stateSpec->arrayDescriptor != "[I")
+                return invalid("ColorStateList constructor contains an invalid state spec");
+            stateSpecs.push_back(stateHandle);
+            if (!haveExplicitDefault && stateSpec->arrayElements.empty()) {
+                defaultColor = static_cast<uint32_t>(colorValue.bits);
+                haveExplicitDefault = true;
+            }
+        }
+        list = mutableObject(request.argumentWords[0]);
+        list->objectList = std::move(stateSpecs);
+        list->indexedValues.clear();
+        for (size_t index = 0; index < colors->arrayElements.size(); ++index)
+            list->indexedValues[static_cast<uint32_t>(index)] = colors->arrayElements[index];
+        list->longValue = defaultColor;
+        result.kind = DexValueKind::Void; handled = true; return core::Status::ok();
+    }
     if (request.argumentWords.empty()) return core::Status::ok();
     auto* list = mutableObject(request.argumentWords[0]);
     if (list == nullptr) return invalid("ColorStateList receiver is invalid");

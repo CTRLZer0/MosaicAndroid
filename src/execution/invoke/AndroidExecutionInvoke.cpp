@@ -120,6 +120,33 @@ private:
     uint32_t depth_ = 0;
 };
 
+
+core::Status AndroidExecutionContext::raiseJavaException(
+    std::string_view classDescriptor, std::string_view message) {
+    if (classDescriptor.empty())
+        return invalid("Android Java exception descriptor is empty");
+    if (pendingExceptionHandle_ != 0)
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "Android Java exception raised while another exception is pending");
+
+    AndroidObjectHandle exception = 0;
+    auto status = allocateObject(std::string(classDescriptor), exception);
+    if (!status) return status;
+    auto* state = mutableObject(exception);
+    if (state == nullptr)
+        return invalid("Android Java exception allocation lost state");
+    state->stringValue.assign(message);
+    pendingExceptionHandle_ = exception;
+
+    std::string detail = "Android Java exception: ";
+    detail.append(classDescriptor);
+    if (!message.empty()) {
+        detail.append(": ");
+        detail.append(message);
+    }
+    return core::Status::error(core::StatusCode::InvalidArgument, std::move(detail));
+}
+
 core::Status AndroidExecutionContext::dispatchInvoke(const LoadedDex& callerDex,
                                                       const DexInvokeRequest& request,
                                                       uint32_t depth,
@@ -135,16 +162,20 @@ core::Status AndroidExecutionContext::dispatchInvoke(const LoadedDex& callerDex,
     const LoadedDex* targetDex = nullptr;
     DexMethodDefinition targetMethod;
 
+    if (request.kind != DexInvokeKind::Static) {
+        if (request.argumentWords.empty())
+            return invalid("Android instance invoke has no receiver: " + methodIdentity(reference));
+        if (request.argumentWords[0] == 0) {
+            return raiseJavaException(
+                "Ljava/lang/NullPointerException;",
+                "null receiver at dex pc " + std::to_string(request.dexPc) +
+                    ": " + methodIdentity(reference));
+        }
+    }
+
     switch (request.kind) {
         case DexInvokeKind::Virtual:
         case DexInvokeKind::Interface: {
-            if (request.argumentWords.empty()) {
-                return invalid("Android virtual/interface invoke has no receiver");
-            }
-            if (request.argumentWords[0] == 0) {
-                return invalid("Android virtual/interface invoke has null receiver at dex pc " +
-                               std::to_string(request.dexPc) + ": " + methodIdentity(reference));
-            }
             if (const auto* receiver = object(request.argumentWords[0]);
                 receiver != nullptr && receiver->kind == AndroidObjectKind::Annotation &&
                 request.argumentWords.size() == 1) {
@@ -294,8 +325,16 @@ core::Status AndroidExecutionContext::executeDefinedMethodInternal(
             return core::Status::error(core::StatusCode::InternalError,
                                        "Android pending Java exception was not consumed before unwind");
         pendingExceptionHandle_ = static_cast<AndroidObjectHandle>(outcome.result.bits);
-        return core::Status::error(core::StatusCode::InvalidArgument,
-                                   "Android Java exception escaped interpreted method");
+        std::string detail = "Android Java exception escaped interpreted method";
+        if (const auto* exception = object(pendingExceptionHandle_); exception != nullptr) {
+            detail.append(": ");
+            detail.append(exception->classDescriptor);
+            if (!exception->stringValue.empty()) {
+                detail.append(": ");
+                detail.append(exception->stringValue);
+            }
+        }
+        return core::Status::error(core::StatusCode::InvalidArgument, std::move(detail));
     }
     if (outcome.exit != DexInterpreterExit::Returned) {
         return core::Status::error(core::StatusCode::InternalError,
