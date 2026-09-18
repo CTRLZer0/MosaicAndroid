@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <mosaicandroid/package/ApkPackage.h>
@@ -41,10 +42,24 @@ struct AndroidLaunchDescriptor {
     ApkAbi nativeAbi = ApkAbi::Unknown;
     std::vector<std::string> dexEntries;
     std::vector<std::string> nativeLibraryEntries;
+    /// Split APK installs put DEX and native libraries in sibling files of base.apk. These maps
+    /// record the archive that owns each entry so inspection reads from the right member;
+    /// an empty map means "everything comes from apkPath".
+    std::unordered_map<std::string, std::string> dexEntrySources;
+    std::unordered_map<std::string, std::string> nativeLibraryEntrySources;
+    /// Every archive of the install, base first.
+    std::vector<std::filesystem::path> apkPaths;
 };
 
 /// Standard convenience path: inspect the container, then build launch metadata.
 core::Status buildAndroidLaunchDescriptor(const std::filesystem::path& apkPath,
+                                          AndroidLaunchDescriptor& out);
+
+/// Split-install path: base APK plus the configuration splits that carry DEX, native
+/// libraries and assets. Entries from every archive join one descriptor, each remembering its
+/// owning file, which is what Android's PackageManager presents to the runtime.
+core::Status buildAndroidLaunchDescriptor(const std::filesystem::path& apkPath,
+                                          const std::vector<std::filesystem::path>& splitApks,
                                           AndroidLaunchDescriptor& out);
 
 /// Prepared-package path: reuses a previously validated central-directory view

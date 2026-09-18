@@ -35,6 +35,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -213,6 +214,16 @@ class DexIndex;
 class AndroidExecutionContext {
 public:
   AndroidExecutionContext() = default;
+
+  /// Libraries requested through System.loadLibrary/load, in request order.
+  const std::vector<std::string> &requestedNativeLibraries() const {
+    return requestedNativeLibrariesOrder_;
+  }
+  /// Lets the session answer whether a library exists in the installed package (base archive
+  /// plus configuration splits) before the linker is asked for it.
+  void setNativeLibraryAvailability(std::function<bool(const std::string &)> probe) {
+    nativeLibraryAvailable_ = std::move(probe);
+  }
   AndroidExecutionContext(const AndroidExecutionContext &) = delete;
   AndroidExecutionContext &operator=(const AndroidExecutionContext &) = delete;
 
@@ -621,6 +632,42 @@ private:
   dispatchJavaThreadLocalSemantics(const DexMethodReference &reference,
                                    const DexInvokeRequest &request,
                                    DexResult &result, bool &handled);
+  core::Status dispatchJavaThreadSemantics(const DexMethodReference &reference,
+                                           const DexInvokeRequest &request, DexResult &result,
+                                           bool &handled);
+  core::Status dispatchJavaThreadStateSemantics(const DexMethodReference &reference,
+                                                const DexInvokeRequest &request,
+                                                DexResult &result, bool &handled);
+  /// Invokes Runnable.run() on the guest, whether the target is an application class or a
+  /// framework implementation, so a thread body behaves exactly like a direct call.
+  core::Status invokeRunnableRun(AndroidObjectHandle runnable);
+  core::Status dispatchJavaObjectsSemantics(const DexMethodReference &reference,
+                                            const DexInvokeRequest &request, DexResult &result,
+                                            bool &handled);
+  /// java.lang.Object.equals / hashCode through the guest, which is what java.util.Objects and
+  /// every collection delegate to.
+  core::Status invokeObjectEquals(AndroidObjectHandle lhs, AndroidObjectHandle rhs, bool &out);
+  core::Status invokeObjectHashCode(AndroidObjectHandle value, int32_t &out);
+  /// RuntimeInit installs a default uncaught exception handler in every Android process, so an
+  /// application that consults it always finds one.
+  core::Status ensureDefaultUncaughtExceptionHandler();
+  core::Status dispatchJavaUncaughtHandlerSemantics(const DexMethodReference &reference,
+                                                    const DexInvokeRequest &request,
+                                                    DexResult &result, bool &handled);
+  /// Describes the exception that reached the default handler, when one did.
+  const std::string &uncaughtGuestException() const { return uncaughtGuestException_; }
+
+  /// Diagnostic stack of interpreted methods under MOSAIC_TRACE_INVOKE, used to name the
+  /// handler that answers void for a non-void method.
+  std::vector<std::string> invokeTraceStack_;
+  /// Recent framework answers while MOSAIC_TRACE_INVOKE is set, so a downstream null can be
+  /// traced back to the call that produced it.
+  std::vector<std::string> recentFrameworkDispatches_;
+  AndroidObjectHandle defaultUncaughtExceptionHandler_ = 0;
+  std::unordered_set<std::string> requestedNativeLibraries_;
+  std::vector<std::string> requestedNativeLibrariesOrder_;
+  std::function<bool(const std::string &)> nativeLibraryAvailable_;
+  std::string uncaughtGuestException_;
   core::Status dispatchKotlinSemantics(const DexMethodReference &reference,
                                        const DexInvokeRequest &request,
                                        DexResult &result, bool &handled);

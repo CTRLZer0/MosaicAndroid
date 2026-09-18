@@ -1,5 +1,6 @@
 #include "AndroidDependencyClosure.h"
 
+#include <mosaicandroid/package/ApkPackage.h>
 #include <mosaicandroid/runtime/AndroidLaunch.h>
 
 #include <algorithm>
@@ -24,52 +25,80 @@ bool sameSet(std::vector<T> lhs, std::vector<T> rhs) {
 
 core::Status reconcileDependencyClosure(
     const std::filesystem::path& apkPath,
+    const std::vector<std::filesystem::path>& splitApks,
     AndroidLaunchDescriptor& launch,
     std::unordered_map<std::string, std::string>& dexClassProviders) {
     dexClassProviders.clear();
 #if !defined(MOSAIC_ANDROID_HAS_DEPENDENCY_ENGINE)
     (void)apkPath;
+    (void)splitApks;
     (void)launch;
     return core::Status::ok();
 #else
     namespace md = mosaic::dependency;
     auto engine = md::makeDefaultEngine();
-    md::InspectionReport report;
-    auto status = engine.inspect({apkPath, true, 100'000}, report);
-    if (!status) {
-        return core::Status::error(status.code,
-            "Android dependency closure inspection failed: " + status.message);
-    }
-    if (report.backend != "android-apk" || report.images.empty() ||
-        report.images.front().target.platform != md::Platform::Android) {
-        return core::Status::error(core::StatusCode::InvalidFormat,
-            "Dependency Engine did not identify the package as an Android APK");
-    }
-    if (!report.failures.empty()) {
-        return core::Status::error(core::StatusCode::InvalidFormat,
-            "Android dependency closure contains invalid image '" +
-            report.failures.front().path.string() + "': " +
-            report.failures.front().message);
-    }
+
+    // The closure spans every archive of the install: a split contributes native libraries and
+    // sometimes DEX, and the runtime has to agree with the whole set, base archive first.
+    std::vector<std::filesystem::path> archives{apkPath};
+    archives.insert(archives.end(), splitApks.begin(), splitApks.end());
 
     std::vector<std::string> dexEntries;
     std::vector<std::string> arm64Libraries;
-    for (std::size_t index = 1; index < report.images.size(); ++index) {
-        const auto& image = report.images[index];
-        if (image.target.platform != md::Platform::Android) continue;
-        if (image.target.format == md::BinaryFormat::DEX) {
-            dexEntries.push_back(image.identity);
-            for (const auto& exported : image.exports) {
-                const auto [it, inserted] = dexClassProviders.emplace(exported.name, image.identity);
-                if (!inserted && it->second != image.identity) {
-                    return core::Status::error(core::StatusCode::IntegrityFailure,
-                        "Dependency Engine found duplicate DEX class provider for '" +
-                        exported.name + "'");
-                }
+    for (size_t archiveIndex = 0; archiveIndex < archives.size(); ++archiveIndex) {
+        md::InspectionReport report;
+        auto status = engine.inspect({archives[archiveIndex], true, 100'000}, report);
+        const bool engineSawPackage = status && report.backend == "android-apk" &&
+            !report.images.empty() &&
+            report.images.front().target.platform == md::Platform::Android;
+        if (!engineSawPackage) {
+            // A configuration split carries native libraries or resources but no manifest and
+            // no DEX, so it is not an installable APK. Its libraries still belong to the same
+            // closure, and the package inspector already enumerates them.
+            ApkPackageInfo splitPackage;
+            auto splitStatus = inspectApk(archives[archiveIndex], splitPackage);
+            if (!splitStatus) {
+                return core::Status::error(splitStatus.code,
+                    "Android split closure inspection failed for " +
+                        archives[archiveIndex].filename().string() + ": " + splitStatus.message);
             }
-        } else if (image.target.format == md::BinaryFormat::ELF &&
-                   image.target.architecture == md::Architecture::Arm64) {
-            arm64Libraries.push_back(image.identity);
+            for (const auto& library : splitPackage.nativeLibraries) {
+                if (library.abi != ApkAbi::Arm64V8a) continue;
+                if (std::find(arm64Libraries.begin(), arm64Libraries.end(), library.path) ==
+                    arm64Libraries.end())
+                    arm64Libraries.push_back(library.path);
+            }
+            continue;
+        }
+        if (!report.failures.empty()) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                "Android dependency closure contains invalid image '" +
+                report.failures.front().path.string() + "': " +
+                report.failures.front().message);
+        }
+        for (std::size_t index = 1; index < report.images.size(); ++index) {
+            const auto& image = report.images[index];
+            if (image.target.platform != md::Platform::Android) continue;
+            if (image.target.format == md::BinaryFormat::DEX) {
+                if (std::find(dexEntries.begin(), dexEntries.end(), image.identity) !=
+                    dexEntries.end())
+                    continue;
+                dexEntries.push_back(image.identity);
+                for (const auto& exported : image.exports) {
+                    const auto [it, inserted] =
+                        dexClassProviders.emplace(exported.name, image.identity);
+                    if (!inserted && it->second != image.identity) {
+                        return core::Status::error(core::StatusCode::IntegrityFailure,
+                            "Dependency Engine found duplicate DEX class provider for '" +
+                            exported.name + "'");
+                    }
+                }
+            } else if (image.target.format == md::BinaryFormat::ELF &&
+                       image.target.architecture == md::Architecture::Arm64) {
+                if (std::find(arm64Libraries.begin(), arm64Libraries.end(), image.identity) ==
+                    arm64Libraries.end())
+                    arm64Libraries.push_back(image.identity);
+            }
         }
     }
     if (dexEntries.empty()) {

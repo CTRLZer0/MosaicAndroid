@@ -623,43 +623,8 @@ core::Status AndroidExecutionContext::dispatchJavaCoreSemantics(
     return core::Status::ok();
   }
 
-  if (reference.classDescriptor == "Ljava/lang/Thread;" &&
-      reference.name == "currentThread" &&
-      reference.prototypeDescriptor == "()Ljava/lang/Thread;") {
-    auto status = ensureMainRuntimeThread();
-    if (!status)
-      return status;
-    result.kind = DexValueKind::ObjectReference;
-    result.bits = mainThreadHandle_;
-    return core::Status::ok();
-  }
-  if (reference.classDescriptor == "Ljava/lang/Thread;" &&
-      !request.argumentWords.empty()) {
-    const auto *thread = object(request.argumentWords[0]);
-    if (thread == nullptr)
-      return invalid("java.lang.Thread receiver is invalid");
-    if (reference.name == "getName" &&
-        reference.prototypeDescriptor == "()Ljava/lang/String;") {
-      AndroidObjectHandle name = 0;
-      auto status = internString(
-          thread->stringValue.empty() ? "Thread" : thread->stringValue, name);
-      if (!status)
-        return status;
-      result.kind = DexValueKind::ObjectReference;
-      result.bits = name;
-      return core::Status::ok();
-    }
-    if (reference.name == "getId" && reference.prototypeDescriptor == "()J") {
-      result.kind = DexValueKind::Wide64;
-      result.bits = thread->longValue;
-      return core::Status::ok();
-    }
-    if (reference.name == "isAlive" && reference.prototypeDescriptor == "()Z") {
-      result.kind = DexValueKind::Int32;
-      result.bits = 1;
-      return core::Status::ok();
-    }
-  }
+  // java.lang.Thread lives in its own semantic unit; see
+  // framework/java/lang/thread/AndroidExecutionThread.cpp.
 
   if (reference.classDescriptor == "Ljava/util/Random;" &&
       !request.argumentWords.empty()) {

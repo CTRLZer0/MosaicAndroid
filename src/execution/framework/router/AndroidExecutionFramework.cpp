@@ -279,6 +279,38 @@ AndroidExecutionContext::dispatchFramework(const DexMethodReference &reference,
   {
     bool handled = false;
     auto status =
+        dispatchJavaObjectsSemantics(reference, request, result, handled);
+    if (!status || handled)
+      return status;
+  }
+
+  {
+    bool handled = false;
+    auto status =
+        dispatchJavaThreadSemantics(reference, request, result, handled);
+    if (!status || handled)
+      return status;
+  }
+
+  {
+    bool handled = false;
+    auto status =
+        dispatchJavaUncaughtHandlerSemantics(reference, request, result, handled);
+    if (!status || handled)
+      return status;
+  }
+
+  {
+    bool handled = false;
+    auto status =
+        dispatchJavaThreadStateSemantics(reference, request, result, handled);
+    if (!status || handled)
+      return status;
+  }
+
+  {
+    bool handled = false;
+    auto status =
         dispatchJavaThreadLocalSemantics(reference, request, result, handled);
     if (!status || handled)
       return status;

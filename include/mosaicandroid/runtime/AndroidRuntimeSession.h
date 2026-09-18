@@ -56,6 +56,12 @@ struct AndroidPreparedPackage {
 core::Status prepareAndroidRuntimePackage(const std::filesystem::path& apkPath,
                                           AndroidPreparedPackage& out);
 
+/// Split-install path: the base archive plus the configuration splits that carry DEX, native
+/// libraries and assets. Every entry is inspected from the archive that owns it.
+core::Status prepareAndroidRuntimePackage(const std::filesystem::path& apkPath,
+                                          const std::vector<std::filesystem::path>& splitApks,
+                                          AndroidPreparedPackage& out);
+
 enum class AndroidRuntimeSessionState : uint8_t { Prepared, Foreground, Background, Terminated };
 
 struct AndroidRuntimeSessionConfig {

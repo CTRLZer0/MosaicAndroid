@@ -23,6 +23,8 @@
 #include <unordered_set>
 #include <utility>
 
+#include <algorithm>
+
 namespace mosaic::android {
 namespace {
 
@@ -128,20 +130,36 @@ core::Status resolveLauncherLifecycle(const std::filesystem::path& apkPath,
 
 core::Status prepareAndroidRuntimePackage(const std::filesystem::path& apkPath,
                                           AndroidPreparedPackage& out) {
+    return prepareAndroidRuntimePackage(apkPath, std::vector<std::filesystem::path>{}, out);
+}
+
+core::Status prepareAndroidRuntimePackage(const std::filesystem::path& apkPath,
+                                          const std::vector<std::filesystem::path>& splitApks,
+                                          AndroidPreparedPackage& out) {
     out = {};
 
     AndroidPreparedPackage prepared;
-    auto status = buildAndroidLaunchDescriptor(apkPath, prepared.launch);
+    auto status = buildAndroidLaunchDescriptor(apkPath, splitApks, prepared.launch);
     if (!status) return status;
 
-    status = reconcileDependencyClosure(apkPath, prepared.launch, prepared.dexClassProviders);
+    // Entries can live in any archive of the install, so inspection follows the owner recorded
+    // by the launch descriptor and falls back to the base archive.
+    auto archiveFor = [&](const std::string& entry,
+                          const std::unordered_map<std::string, std::string>& sources) {
+        const auto found = sources.find(entry);
+        return found == sources.end() ? apkPath : std::filesystem::path(found->second);
+    };
+
+    status = reconcileDependencyClosure(apkPath, splitApks, prepared.launch,
+                                        prepared.dexClassProviders);
     if (!status) return status;
 
     prepared.dexFiles.reserve(prepared.launch.dexEntries.size());
     for (const auto& entry : prepared.launch.dexEntries) {
         AndroidPreparedDex dex;
         dex.entryName = entry;
-        status = inspectDexFromApk(apkPath, entry, dex.info);
+        status = inspectDexFromApk(archiveFor(entry, prepared.launch.dexEntrySources), entry,
+                                   dex.info);
         if (!status) {
             return core::Status::error(status.code,
                 std::string("Android DEX preflight failed for ") + entry + ": " + status.message);
@@ -153,7 +171,8 @@ core::Status prepareAndroidRuntimePackage(const std::filesystem::path& apkPath,
     for (const auto& entry : prepared.launch.nativeLibraryEntries) {
         AndroidPreparedNativeLibrary library;
         library.entryName = entry;
-        status = inspectAndroidElfFromApk(apkPath, entry, library.info);
+        status = inspectAndroidElfFromApk(
+            archiveFor(entry, prepared.launch.nativeLibraryEntrySources), entry, library.info);
         if (!status) {
             return core::Status::error(status.code,
                 std::string("Android native preflight failed for ") + entry + ": " + status.message);
@@ -295,6 +314,20 @@ core::Status AndroidRuntimeSession::create(AndroidPreparedPackage package,
         status = AndroidExecutionContext::create(std::move(executionConfig),
                                                  backend.get(), execution);
         if (!status) return status;
+
+        // System.loadLibrary asks whether the library exists in the install (base archive plus
+        // configuration splits) before any linker runs, so the application sees the difference
+        // between a missing library and a missing loader.
+        std::vector<std::string> libraryNames;
+        for (const auto& entry : package.launch.nativeLibraryEntries) {
+            const size_t slash = entry.find_last_of('/');
+            libraryNames.push_back(slash == std::string::npos ? entry : entry.substr(slash + 1));
+        }
+        execution->setNativeLibraryAvailability(
+            [libraryNames](const std::string& fileName) {
+                return std::find(libraryNames.begin(), libraryNames.end(), fileName) !=
+                       libraryNames.end();
+            });
     }
 
     registerAndroidBackendOwner(backend);

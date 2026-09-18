@@ -19,11 +19,34 @@ namespace mosaic::android {
 
 core::Status buildAndroidLaunchDescriptor(const std::filesystem::path& apkPath,
                                           AndroidLaunchDescriptor& out) {
+    return buildAndroidLaunchDescriptor(apkPath,
+                                        std::vector<std::filesystem::path>{}, out);
+}
+
+core::Status buildAndroidLaunchDescriptor(const std::filesystem::path& apkPath,
+                                          const std::vector<std::filesystem::path>& splitApks,
+                                          AndroidLaunchDescriptor& out) {
     out = {};
 
     ApkPackageInfo package;
     auto status = inspectApk(apkPath, package);
     if (!status) return status;
+
+    // Split installs contribute DEX, native libraries and assets of their own; the launch
+    // identity still comes from the base archive, exactly like Android's PackageManager
+    // presents a split application to the runtime.
+    std::vector<ApkPackageInfo> splitPackages;
+    splitPackages.reserve(splitApks.size());
+    for (const auto& split : splitApks) {
+        ApkPackageInfo splitPackage;
+        status = inspectApk(split, splitPackage);
+        if (!status) {
+            return core::Status::error(status.code,
+                "Android split APK preflight failed for " + split.filename().string() +
+                    ": " + status.message);
+        }
+        splitPackages.push_back(std::move(splitPackage));
+    }
 
     AndroidManifestInfo manifest;
     status = inspectAndroidManifest(apkPath, manifest);
@@ -38,9 +61,15 @@ core::Status buildAndroidLaunchDescriptor(const std::filesystem::path& apkPath,
                                    "APK has no MAIN/LAUNCHER activity");
     }
 
-    const bool hasNativeCode = !package.nativeLibraries.empty();
-    const bool hasArm64 = std::find(package.nativeAbis.begin(), package.nativeAbis.end(),
-                                    ApkAbi::Arm64V8a) != package.nativeAbis.end();
+    bool hasNativeCode = !package.nativeLibraries.empty();
+    bool hasArm64 = std::find(package.nativeAbis.begin(), package.nativeAbis.end(),
+                              ApkAbi::Arm64V8a) != package.nativeAbis.end();
+    for (const auto& splitPackage : splitPackages) {
+        if (!splitPackage.nativeLibraries.empty()) hasNativeCode = true;
+        if (std::find(splitPackage.nativeAbis.begin(), splitPackage.nativeAbis.end(),
+                      ApkAbi::Arm64V8a) != splitPackage.nativeAbis.end())
+            hasArm64 = true;
+    }
     if (hasNativeCode && !hasArm64) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "APK native code has no arm64-v8a slice");
@@ -77,12 +106,39 @@ core::Status buildAndroidLaunchDescriptor(const std::filesystem::path& apkPath,
         ? manifest.launchActivityThemeResource : manifest.applicationThemeResource;
     out.hasNativeCode = hasNativeCode;
     out.nativeAbi = hasNativeCode ? ApkAbi::Arm64V8a : ApkAbi::Unknown;
-    out.dexEntries = package.dexFiles;
+    out.apkPaths.clear();
+    out.apkPaths.push_back(apkPath);
+    for (const auto& split : splitApks) out.apkPaths.push_back(split);
 
-    if (hasNativeCode) {
-        for (const auto& library : package.nativeLibraries) {
-            if (library.abi == ApkAbi::Arm64V8a) out.nativeLibraryEntries.push_back(library.path);
+    auto appendDex = [&](const std::filesystem::path& owner, const std::vector<std::string>& entries) {
+        for (const auto& entry : entries) {
+            if (std::find(out.dexEntries.begin(), out.dexEntries.end(), entry) != out.dexEntries.end())
+                continue;  // base wins when a split republishes the same member name
+            out.dexEntries.push_back(entry);
+            out.dexEntrySources[entry] = owner.string();
         }
+    };
+    auto appendLibraries = [&](const std::filesystem::path& owner,
+                               const std::vector<ApkNativeLibrary>& libraries) {
+        for (const auto& library : libraries) {
+            if (library.abi != ApkAbi::Arm64V8a) continue;
+            const std::string name = library.path.substr(library.path.find_last_of('/') + 1);
+            const bool duplicate = std::any_of(
+                out.nativeLibraryEntries.begin(), out.nativeLibraryEntries.end(),
+                [&](const std::string& existing) {
+                    return existing.substr(existing.find_last_of('/') + 1) == name;
+                });
+            if (duplicate) continue;
+            out.nativeLibraryEntries.push_back(library.path);
+            out.nativeLibraryEntrySources[library.path] = owner.string();
+        }
+    };
+
+    appendDex(apkPath, package.dexFiles);
+    appendLibraries(apkPath, package.nativeLibraries);
+    for (size_t index = 0; index < splitPackages.size(); ++index) {
+        appendDex(splitApks[index], splitPackages[index].dexFiles);
+        appendLibraries(splitApks[index], splitPackages[index].nativeLibraries);
     }
     return core::Status::ok();
 }

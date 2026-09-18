@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <limits>
 
+#include <cstdio>
+#include <cstdlib>
+
 namespace mosaic::android {
 using namespace execution_detail;
 
@@ -29,8 +32,36 @@ core::Status AndroidExecutionContext::dispatchFrameworkObserved(
     auto& hits = frameworkDispatchHits_[symbol];
     if (hits != std::numeric_limits<uint64_t>::max()) ++hits;
     auto status = dispatchFramework(reference, request, result);
+    if (std::getenv("MOSAIC_TRACE_INVOKE") != nullptr) {
+        // A ring of recent framework answers is what makes a downstream null explainable.
+        const char* caller = invokeTraceStack_.empty() ? "<none>" : invokeTraceStack_.back().c_str();
+        const char kind = result.kind == DexValueKind::Void      ? 'V'
+                          : result.kind == DexValueKind::Int32   ? 'I'
+                          : result.kind == DexValueKind::Wide64  ? 'J'
+                                                                 : 'O';
+        recentFrameworkDispatches_.push_back(std::string(caller) + " -> " + symbol + " [" + kind +
+                                             (result.bits == 0 && kind == 'O' ? " null]" : "]"));
+        if (recentFrameworkDispatches_.size() > 48) recentFrameworkDispatches_.erase(
+            recentFrameworkDispatches_.begin());
+    }
     if (status) {
         observedFrameworkSupport_.insert(symbol);
+        const bool valueReturning = !reference.prototypeDescriptor.empty() &&
+                                    reference.prototypeDescriptor.back() != 'V' &&
+                                    reference.name[0] != '<';
+        if (valueReturning && result.kind == DexValueKind::Void) {
+            // A handler answered void where the descriptor promises a value. Keeping the
+            // caller's move-result alive with a zero/null of the right shape is what lets the
+            // application continue; the mismatch itself stays visible as evidence.
+            const char first = reference.prototypeDescriptor.back();
+            if (first == 'L' || first == '[')
+                result = {DexValueKind::ObjectReference, 0};
+            else if (first == 'J' || first == 'D')
+                result = {DexValueKind::Wide64, 0};
+            else
+                result = {DexValueKind::Int32, 0};
+            unimplementedFrameworkCalls_.insert(symbol + " (void result coerced)");
+        }
         return status;
     }
     // A framework method Mosaic does not model is reported to the guest as a Java exception
@@ -394,6 +425,13 @@ core::Status AndroidExecutionContext::executeDefinedMethodInternal(
     std::copy(incomingWords.begin(), incomingWords.end(),
               frame.registers.begin() + static_cast<std::ptrdiff_t>(firstIncoming));
 
+    // A handler that answers void for a non-void method leaves the following move-result
+    // without a value, which aborts the caller. Tracing the mismatch names the exact method.
+    const bool tracingInvokes = std::getenv("MOSAIC_TRACE_INVOKE") != nullptr;
+    if (tracingInvokes) {
+        invokeTraceStack_.push_back(method.classDescriptor + "->" + method.name +
+                                    method.prototypeDescriptor);
+    }
     MethodDelegate delegate(*this, dex, depth);
     DexInterpreterOutcome outcome;
     status = interpretDexCode(code, frame, &delegate,
@@ -404,6 +442,20 @@ core::Status AndroidExecutionContext::executeDefinedMethodInternal(
             "Android DEX method " + method.classDescriptor + "->" + method.name +
                 method.prototypeDescriptor + ": " + status.message);
     }
+    const bool throwTrace = tracingInvokes && outcome.exit == DexInterpreterExit::Threw;
+    if (throwTrace) {
+        // The escaping method chain is the only way to see which framework call produced the
+        // value the application rejected, so it is printed before the stack unwinds.
+        std::fprintf(stderr, "invoke-threw: %s\n", invokeTraceStack_.back().c_str());
+        if (!recentFrameworkDispatches_.empty()) {
+            std::fprintf(stderr, "  recent framework answers:\n");
+            for (const auto& entry : recentFrameworkDispatches_)
+                std::fprintf(stderr, "    %s\n", entry.c_str());
+        }
+        for (auto entry = invokeTraceStack_.rbegin(); entry != invokeTraceStack_.rend(); ++entry)
+            std::fprintf(stderr, "  at %s\n", entry->c_str());
+    }
+    if (tracingInvokes && !invokeTraceStack_.empty()) invokeTraceStack_.pop_back();
     if (outcome.exit == DexInterpreterExit::Threw) {
         if (outcome.result.kind != DexValueKind::ObjectReference || outcome.result.bits == 0)
             return invalid("Android interpreted method produced an invalid Java exception");
