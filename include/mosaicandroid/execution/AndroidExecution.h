@@ -208,6 +208,8 @@ enum class AndroidPointerAction : uint8_t {
   Cancel = 3,
 };
 
+class DexIndex;
+
 class AndroidExecutionContext {
 public:
   AndroidExecutionContext() = default;
@@ -331,6 +333,9 @@ private:
   struct LoadedDex {
     std::string entryName;
     std::vector<uint8_t> bytes;
+    // Built on first lookup: class/method resolution then reads an index instead of walking
+    // the DEX tables on every dispatch.
+    mutable std::shared_ptr<DexIndex> index;
     mutable std::unordered_map<uint32_t, DexMethodReference> methodReferences;
     mutable std::unordered_map<uint32_t, DexFieldReference> fieldReferences;
     mutable std::unordered_map<uint32_t, std::string> typeDescriptors;
@@ -424,6 +429,11 @@ private:
   core::Status inflateXmlNode(const AndroidBinaryXmlNode &node,
                               AndroidObjectHandle context,
                               AndroidObjectHandle &out);
+  /// Resolves an inflated XML attribute through the activity theme and the resource table, so
+  /// ?attr/... values (dimensions, colors, drawables) resolve like they do on device. Answers
+  /// false when the attribute already carries a concrete value.
+  bool resolveInflatedAttribute(uint8_t dataType, uint32_t data, uint8_t &outType,
+                                uint32_t &outData);
   core::Status attachInflatedChild(AndroidObjectHandle parent,
                                    AndroidObjectHandle child,
                                    const AndroidBinaryXmlNode &childNode);

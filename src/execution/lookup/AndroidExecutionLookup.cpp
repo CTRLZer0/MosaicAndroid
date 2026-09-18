@@ -15,6 +15,7 @@
 #include "../core/AndroidExecutionInternal.h"
 #include "AndroidFrameworkHierarchy.generated.h"
 #include "JavaBaseHierarchy.generated.h"
+#include "../../dex/metadata/DexIndex.h"
 
 namespace mosaic::android {
 using namespace execution_detail;
@@ -171,13 +172,19 @@ core::Status AndroidExecutionContext::findAppClass(std::string_view classDescrip
         dex = candidate;
         return core::Status::ok();
     }
-    for (const auto& candidate : dexFiles_) {
-        auto status = findDexClassDefinition(candidate.bytes, classDescriptor, definition);
-        if (status) {
+    // The class data of each file is parsed once into a DexIndex, so repeated resolution is a
+    // hash lookup rather than a table walk (profiling showed the walk dominating dispatch).
+    for (auto& candidate : dexFiles_) {
+        if (candidate.index == nullptr) {
+            auto indexStatus = DexIndex::build(candidate.bytes, candidate.index);
+            if (!indexStatus) return indexStatus;
+        }
+        if (const auto* found = candidate.index->findClass(classDescriptor);
+            found != nullptr) {
+            definition = *found;
             dex = &candidate;
             return core::Status::ok();
         }
-        if (status.code != core::StatusCode::NotFound) return status;
     }
     return core::Status::error(core::StatusCode::NotFound,
                                "Android class is outside application DEX definitions");
@@ -204,14 +211,17 @@ core::Status AndroidExecutionContext::findAppMethod(std::string_view classDescri
         return core::Status::error(core::StatusCode::NotFound,
                                    "Android method is not declared by the provider DEX class");
     }
-    for (const auto& candidate : dexFiles_) {
-        auto status = findDexDefinedMethod(candidate.bytes, classDescriptor,
-                                           name, prototype, method);
-        if (status) {
+    for (auto& candidate : dexFiles_) {
+        if (candidate.index == nullptr) {
+            auto indexStatus = DexIndex::build(candidate.bytes, candidate.index);
+            if (!indexStatus) return indexStatus;
+        }
+        if (const auto* found = candidate.index->findMethod(classDescriptor, name, prototype);
+            found != nullptr) {
+            method = *found;
             dex = &candidate;
             return core::Status::ok();
         }
-        if (status.code != core::StatusCode::NotFound) return status;
     }
     return core::Status::error(core::StatusCode::NotFound,
                                "Android method is outside application DEX definitions");

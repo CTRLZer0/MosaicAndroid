@@ -198,6 +198,35 @@ core::Status AndroidExecutionContext::inflateXmlNode(const AndroidBinaryXmlNode&
     return core::Status::ok();
 }
 
+bool AndroidExecutionContext::resolveInflatedAttribute(uint8_t dataType, uint32_t data,
+                                                       uint8_t& outType, uint32_t& outData) {
+    AndroidResourceValue resolved;
+    // "?attr/..." values arrive as TYPE_ATTRIBUTE and only mean something after a theme
+    // lookup: actionBarSize, colorPrimary and every other themed dimension or color otherwise
+    // collapses to the attribute id, which is why themed widgets measured as if they were
+    // empty and the toolbar rendered as a thin text line.
+    if (resourceTable_ == nullptr) return false;
+    if (dataType == 0x02u && config_.themeResource != 0u) {
+        AndroidResourceValue themed;
+        if (!resourceTable_->resolveBagValue(config_.themeResource, data, themed)) return false;
+        if (themed.dataType == 0x01u && themed.data != 0u) {
+            if (!resourceTable_->resolveValue(themed.data, resolved)) return false;
+        } else {
+            resolved = themed;
+        }
+        outType = resolved.dataType;
+        outData = resolved.data;
+        return true;
+    }
+    if (dataType == 0x01u && data != 0u) {
+        if (!resourceTable_->resolveValue(data, resolved)) return false;
+        outType = resolved.dataType;
+        outData = resolved.data;
+        return true;
+    }
+    return false;
+}
+
 core::Status AndroidExecutionContext::attachInflatedChild(
     AndroidObjectHandle parent, AndroidObjectHandle child,
     const AndroidBinaryXmlNode& childNode) {
@@ -231,6 +260,15 @@ core::Status AndroidExecutionContext::attachInflatedChild(
             return resource_detail::dimensionPixelSize(attribute.data, config_.profile);
         if (attribute.dataType == 0x10u || attribute.dataType == 0x11u)
             return static_cast<int32_t>(attribute.data);
+        if (attribute.dataType == 0x01u || attribute.dataType == 0x02u) {
+            uint8_t resolvedType = 0;
+            uint32_t resolvedData = 0;
+            if (resolveInflatedAttribute(attribute.dataType, attribute.data, resolvedType, resolvedData)) {
+                if (resolvedType == 0x05u)
+                    return resource_detail::dimensionPixelSize(resolvedData, config_.profile);
+                return static_cast<int32_t>(resolvedData);
+            }
+        }
         if (attribute.rawValue == "match_parent" || attribute.rawValue == "fill_parent") return -1;
         if (attribute.rawValue == "wrap_content") return -2;
         return fallback;
@@ -505,6 +543,15 @@ core::Status AndroidExecutionContext::applyInflatedViewAttributes(
             return resource_detail::dimensionPixelSize(attribute.data, config_.profile);
         if (attribute.dataType == 0x10u || attribute.dataType == 0x11u)
             return static_cast<int32_t>(attribute.data);
+        if (attribute.dataType == 0x01u || attribute.dataType == 0x02u) {
+            uint8_t resolvedType = 0;
+            uint32_t resolvedData = 0;
+            if (resolveInflatedAttribute(attribute.dataType, attribute.data, resolvedType, resolvedData)) {
+                if (resolvedType == 0x05u)
+                    return resource_detail::dimensionPixelSize(resolvedData, config_.profile);
+                return static_cast<int32_t>(resolvedData);
+            }
+        }
         if (attribute.rawValue == "match_parent" || attribute.rawValue == "fill_parent") return -1;
         if (attribute.rawValue == "wrap_content") return -2;
         return fallback;
@@ -673,22 +720,30 @@ core::Status AndroidExecutionContext::applyInflatedViewAttributes(
             continue;
         }
         if (name == "background") {
-            if (isColorType(attribute.dataType)) {
+            // Colors and references (including ?attr/... from the theme) both end up as a
+            // drawable on the view, which is what the presenter paints.
+            uint8_t resolvedType = 0;
+            uint32_t resolvedData = 0;
+            const bool themed =
+                resolveInflatedAttribute(attribute.dataType, attribute.data, resolvedType, resolvedData);
+            const uint8_t dataType = themed ? resolvedType : attribute.dataType;
+            const uint32_t data = themed ? resolvedData : attribute.data;
+            if (isColorType(dataType)) {
                 AndroidObjectHandle drawable = 0;
                 auto status = allocateObject("Landroid/graphics/drawable/ColorDrawable;", drawable);
                 if (!status) return status;
                 auto* color = mutableObject(drawable);
                 if (color == nullptr) return invalid("Inflated background lost drawable state");
-                color->intValue = static_cast<int32_t>(attribute.data);
+                color->intValue = static_cast<int32_t>(data);
                 color->instanceFields["android.graphics.drawable.Drawable:color"] =
-                    {DexValueKind::Int32, attribute.data};
+                    {DexValueKind::Int32, data};
                 setObject("android.view.View:background", drawable);
-            } else if (attribute.dataType == 0x01u) {
+            } else if (themed || attribute.dataType == 0x01u) {
                 AndroidObjectHandle drawable = 0;
-                auto status = materializeDrawable(attribute.data, drawable);
+                auto status = materializeDrawable(data, drawable);
                 if (!status && status.code == core::StatusCode::NotFound) {
                     unappliedViewAttributes_.insert(std::string("background:") +
-                                                    std::to_string(attribute.data));
+                                                    std::to_string(data));
                     continue;
                 }
                 if (!status) return status;
@@ -696,9 +751,16 @@ core::Status AndroidExecutionContext::applyInflatedViewAttributes(
             }
             continue;
         }
-        if (name == "src" && imageView) {
+        // AppCompat and Material widgets declare their icon with app:srcCompat or android:src
+        // even when they are not ImageViews (FloatingActionButton, MaterialButton), and the
+        // presenter renders whichever icon field the widget carries.
+        if ((name == "src" && imageView) || name == "srcCompat" || name == "icon") {
+            uint8_t resolvedType = 0;
+            uint32_t resolvedData = 0;
+            const bool themed =
+                resolveInflatedAttribute(attribute.dataType, attribute.data, resolvedType, resolvedData);
             AndroidObjectHandle drawable = 0;
-            auto status = materializeDrawable(attribute.data, drawable);
+            auto status = materializeDrawable(themed ? resolvedData : attribute.data, drawable);
             if (!status && status.code == core::StatusCode::NotFound) {
                 unappliedViewAttributes_.insert(std::string("src:") +
                                                 std::to_string(attribute.data));
@@ -719,9 +781,14 @@ core::Status AndroidExecutionContext::applyInflatedViewAttributes(
             continue;
         }
         if (name == "textColor" && textView) {
+            uint8_t resolvedType = 0;
+            uint32_t resolvedData = 0;
+            const bool themed =
+                resolveInflatedAttribute(attribute.dataType, attribute.data, resolvedType, resolvedData);
             setInt("android.widget.TextView:textColor",
-                   isColorType(attribute.dataType) ? attribute.data
-                                                   : static_cast<uint32_t>(attribute.data));
+                   themed ? resolvedData
+                          : (isColorType(attribute.dataType) ? attribute.data
+                                                             : static_cast<uint32_t>(attribute.data)));
             continue;
         }
         if (name == "textColorHint" && textView) {
