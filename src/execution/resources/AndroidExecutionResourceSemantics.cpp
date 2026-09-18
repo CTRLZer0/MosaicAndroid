@@ -409,9 +409,18 @@ core::Status AndroidExecutionContext::dispatchAndroidResourceSemantics(
         handled = true;
         AndroidResourceValue value;
         auto status = resolveValue(request.argumentWords[1], value);
-        if (!status) return status;
-        if (value.dataType != kTypeDimension)
+        if (!status) {
+            if (std::getenv("MOSAIC_RESOURCE_TRACE") != nullptr)
+                std::fprintf(stderr, "mosaic resource: %s(0x%x) failed: %s\n", reference.name.c_str(),
+                             request.argumentWords[1], status.message.c_str());
+            return status;
+        }
+        if (value.dataType != kTypeDimension) {
+            if (std::getenv("MOSAIC_RESOURCE_TRACE") != nullptr)
+                std::fprintf(stderr, "mosaic resource: %s(0x%x) type=%u is not a dimension\n",
+                             reference.name.c_str(), request.argumentWords[1], value.dataType);
             return invalid("Resources dimension accessor requires TYPE_DIMENSION");
+        }
         const int32_t pixels = reference.name == "getDimensionPixelOffset"
             ? dimensionPixelOffset(value.data, config_.profile)
             : dimensionPixelSize(value.data, config_.profile);

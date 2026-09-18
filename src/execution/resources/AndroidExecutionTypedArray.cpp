@@ -195,6 +195,32 @@ core::Status AndroidExecutionContext::dispatchAndroidTypedArraySemantics(
         result = {DexValueKind::Int32, length};
         return core::Status::ok();
     }
+    // A styled attribute read from XML can carry "?attr/..." (TYPE_ATTRIBUTE) and the theme is
+    // the only place that turns it into a concrete value. Material widgets read most of their
+    // dimensions and colors this way, so resolving here keeps their measurement intact.
+    auto resolveStyledValue = [&](uint32_t& data, uint8_t& type) -> core::Status {
+        if (resourceTable_ == nullptr) return core::Status::ok();
+        if (type == 0x02u) {
+            if (config_.themeResource == 0u) return core::Status::ok();
+            AndroidResourceValue themed;
+            auto status = resourceTable_->resolveBagValue(config_.themeResource, data, themed);
+            if (!status) {
+                if (status.code == core::StatusCode::NotFound) return core::Status::ok();
+                return status;
+            }
+            data = themed.data;
+            type = themed.dataType;
+        }
+        if (type == kTypeReference) {
+            AndroidResourceValue resolved;
+            auto status = resourceTable_->resolveValue(data, resolved);
+            if (!status) return status;
+            data = resolved.data;
+            type = resolved.dataType;
+        }
+        return core::Status::ok();
+    };
+
     const bool dimensionInt =
         (reference.name == "getDimensionPixelOffset" ||
          reference.name == "getDimensionPixelSize") &&
@@ -209,13 +235,8 @@ core::Status AndroidExecutionContext::dispatchAndroidTypedArraySemantics(
         uint32_t data = static_cast<uint32_t>(found->second.bits);
         uint8_t type = typedArray->indexedValueTypes.contains(index)
             ? typedArray->indexedValueTypes.at(index) : 0u;
-        if (type == kTypeReference && resourceTable_ != nullptr) {
-            AndroidResourceValue resolved;
-            auto status = resourceTable_->resolveValue(data, resolved);
-            if (!status) return status;
-            data = resolved.data;
-            type = resolved.dataType;
-        }
+        auto resolveStatus = resolveStyledValue(data, type);
+        if (!resolveStatus) return resolveStatus;
         if (type != kTypeDimension)
             return invalid("TypedArray dimension accessor requires TYPE_DIMENSION");
         const int32_t converted = reference.name == "getDimensionPixelOffset"
@@ -235,13 +256,8 @@ core::Status AndroidExecutionContext::dispatchAndroidTypedArraySemantics(
         uint32_t data = static_cast<uint32_t>(found->second.bits);
         uint8_t type = typedArray->indexedValueTypes.contains(index)
             ? typedArray->indexedValueTypes.at(index) : 0u;
-        if (type == kTypeReference && resourceTable_ != nullptr) {
-            AndroidResourceValue resolved;
-            auto status = resourceTable_->resolveValue(data, resolved);
-            if (!status) return status;
-            data = resolved.data;
-            type = resolved.dataType;
-        }
+        auto resolveStatus = resolveStyledValue(data, type);
+        if (!resolveStatus) return resolveStatus;
         if (type != kTypeDimension)
             return invalid("TypedArray.getDimension requires TYPE_DIMENSION");
         result = {DexValueKind::Int32, std::bit_cast<uint32_t>(applyDimension(data, config_.profile))};
@@ -259,13 +275,8 @@ core::Status AndroidExecutionContext::dispatchAndroidTypedArraySemantics(
         uint32_t data = static_cast<uint32_t>(found->second.bits);
         uint8_t type = typedArray->indexedValueTypes.contains(index)
             ? typedArray->indexedValueTypes.at(index) : 0u;
-        if (type == kTypeReference && resourceTable_ != nullptr) {
-            AndroidResourceValue resolved;
-            auto status = resourceTable_->resolveValue(data, resolved);
-            if (!status) return status;
-            data = resolved.data;
-            type = resolved.dataType;
-        }
+        auto resolveStatus = resolveStyledValue(data, type);
+        if (!resolveStatus) return resolveStatus;
         float value = 0.0f;
         if (type == kTypeFloat) {
             value = std::bit_cast<float>(data);
