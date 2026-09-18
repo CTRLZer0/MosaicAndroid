@@ -263,6 +263,14 @@ AndroidExecutionContext::dispatchFramework(const DexMethodReference &reference,
   {
     bool handled = false;
     auto status =
+        dispatchJavaUtilDateSemantics(reference, request, result, handled);
+    if (!status || handled)
+      return status;
+  }
+
+  {
+    bool handled = false;
+    auto status =
         dispatchJavaBitSetSemantics(reference, request, result, handled);
     if (!status || handled)
       return status;

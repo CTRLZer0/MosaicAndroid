@@ -601,6 +601,9 @@ private:
   core::Status dispatchJavaNioFileSemantics(const DexMethodReference &reference,
                                             const DexInvokeRequest &request,
                                             DexResult &result, bool &handled);
+  core::Status dispatchJavaUtilDateSemantics(const DexMethodReference &reference,
+                                             const DexInvokeRequest &request,
+                                             DexResult &result, bool &handled);
   core::Status dispatchJavaBitSetSemantics(const DexMethodReference &reference,
                                            const DexInvokeRequest &request,
                                            DexResult &result, bool &handled);

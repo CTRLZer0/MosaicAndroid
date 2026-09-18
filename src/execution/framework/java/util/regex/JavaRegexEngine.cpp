@@ -32,7 +32,8 @@ std::string escapeLiteral(std::string_view text) {
 core::Status
 normalizePattern(std::string_view source, int32_t flags,
                  std::string &normalized,
-                 std::regex_constants::syntax_option_type &options) {
+                 std::regex_constants::syntax_option_type &options,
+                 std::vector<std::string> *groupNames = nullptr) {
   if ((flags & ~kSupportedFlags) != 0)
     return core::Status::error(
         core::StatusCode::Unsupported,
@@ -60,18 +61,79 @@ normalizePattern(std::string_view source, int32_t flags,
           comments = true;
       }
     }
-    if (normalized.find("(?<=") != std::string::npos ||
-        normalized.find("(?<!") != std::string::npos ||
-        normalized.find("(?<") != std::string::npos ||
-        normalized.find("(?>") != std::string::npos ||
-        normalized.find("\\p{") != std::string::npos ||
-        normalized.find("\\P{") != std::string::npos ||
-        normalized.find("++") != std::string::npos ||
-        normalized.find("*+") != std::string::npos ||
-        normalized.find("?+") != std::string::npos) {
-      return core::Status::error(core::StatusCode::Unsupported,
-                                 "Java regex uses a construct not supported by "
-                                 "the Mosaic regex backend");
+    // Java named groups are rewritten to plain capturing groups; the names stay in the
+    // pattern's name->index map so Matcher.group(String) keeps working.
+    for (size_t pos = normalized.find("(?<"); pos != std::string::npos;
+         pos = normalized.find("(?<", pos)) {
+      if (pos + 3 < normalized.size() &&
+          (normalized[pos + 3] == '=' || normalized[pos + 3] == '!')) {
+        normalized.insert(pos + 3, 1, '?');  // mark lookbehind for the diagnostic below
+        break;
+      }
+      const size_t close = normalized.find('>', pos + 3);
+      if (close == std::string::npos) {
+        return core::Status::error(
+            core::StatusCode::Unsupported,
+            "Java regex named group is malformed: " + normalized.substr(pos, 24));
+      }
+      if (groupNames != nullptr)
+        groupNames->push_back(normalized.substr(pos + 3, close - pos - 3));
+      normalized.erase(pos, close - pos + 1);
+      normalized.insert(pos, "(");
+    }
+    // Construct scan: escapes and character classes decide whether a token is really the
+    // unsupported form, so an escaped plus followed by a quantifier (\++ = one or more literal
+    // '+') is not mistaken for a possessive quantifier.
+    bool inClass = false;
+    for (size_t i = 0; i < normalized.size(); ++i) {
+      const char ch = normalized[i];
+      if (ch == '\\') {
+        ++i;
+        continue;
+      }
+      if (ch == '[') {
+        inClass = true;
+        continue;
+      }
+      if (ch == ']') {
+        inClass = false;
+        continue;
+      }
+      if (inClass) continue;
+      if ((ch == '?' || ch == '*') && i + 1 < normalized.size() &&
+          normalized[i + 1] == '<') {
+        const char kind = i + 2 < normalized.size() ? normalized[i + 2] : '\0';
+        if (kind == '=' || kind == '!') {
+          return core::Status::error(
+              core::StatusCode::Unsupported,
+              "Java regex uses a lookbehind not supported by the Mosaic regex backend: ..." +
+                  normalized.substr(i > 16 ? i - 16 : 0, 48) + "...");
+        }
+      }
+      if (ch == '(' && i + 2 < normalized.size() && normalized[i + 1] == '?' &&
+          normalized[i + 2] == '>') {
+        return core::Status::error(
+            core::StatusCode::Unsupported,
+            "Java regex uses an atomic group not supported by the Mosaic regex backend: ..." +
+                normalized.substr(i, 48) + "...");
+      }
+      if (ch == '\\' && i + 1 < normalized.size() &&
+          (normalized[i + 1] == 'p' || normalized[i + 1] == 'P')) {
+        if (i + 2 < normalized.size() && normalized[i + 2] == '{') {
+          return core::Status::error(
+              core::StatusCode::Unsupported,
+              "Java regex uses a Unicode property class not supported by the Mosaic regex "
+              "backend: ..." + normalized.substr(i, 48) + "...");
+        }
+      }
+      if (ch == '+' || ch == '*' || ch == '?') {
+        if (i + 1 < normalized.size() && normalized[i + 1] == '+') {
+          return core::Status::error(
+              core::StatusCode::Unsupported,
+              "Java regex uses a possessive quantifier not supported by the Mosaic regex "
+              "backend: ..." + normalized.substr(i > 16 ? i - 16 : 0, 48) + "...");
+        }
+      }
     }
     std::string quoted;
     quoted.reserve(normalized.size());

@@ -195,8 +195,15 @@ core::Status AndroidExecutionContext::applyInputFilters(AndroidObjectHandle view
         }
         if (!status) return status;
         if (filtered.kind != DexValueKind::ObjectReference) continue;
+        const bool trace = std::getenv("MOSAIC_TEXT_INPUT_TRACE") != nullptr;
         if (filtered.bits == 0) {
-            // The filter rejected the input entirely.
+            // The filter rejected the input entirely, exactly like returning null from
+            // InputFilter.filter on the platform.
+            if (trace)
+                std::fprintf(stderr, "mosaic input filter: %s rejected the input\n",
+                             object(filterHandle) == nullptr
+                                 ? "?"
+                                 : object(filterHandle)->classDescriptor.c_str());
             text.clear();
             continue;
         }
@@ -204,6 +211,12 @@ core::Status AndroidExecutionContext::applyInputFilters(AndroidObjectHandle view
         if (replacement == nullptr) continue;
         std::u16string converted;
         if (!decodeUtf16(replacement->stringValue, converted)) continue;
+        if (trace)
+            std::fprintf(stderr, "mosaic input filter: %s -> '%s'\n",
+                         object(filterHandle) == nullptr
+                             ? "?"
+                             : object(filterHandle)->classDescriptor.c_str(),
+                         replacement->stringValue.c_str());
         text = std::move(converted);
     }
     return core::Status::ok();
@@ -239,7 +252,12 @@ core::Status AndroidExecutionContext::performTextInput(std::string_view utf8, bo
     }
     auto* editable = mutableObject(editableHandle);
     if (editable == nullptr) return invalid("Text input Editable became invalid");
-    if (!isEditableDescriptor(editable->classDescriptor)) return core::Status::ok();
+    if (!isEditableDescriptor(editable->classDescriptor)) {
+        if (std::getenv("MOSAIC_TEXT_INPUT_TRACE") != nullptr)
+            std::fprintf(stderr, "mosaic text input: editable class %s is not text-backed\n",
+                         editable->classDescriptor.c_str());
+        return core::Status::ok();
+    }
 
     std::u16string typed;
     if (!decodeUtf16(utf8, typed)) return invalid("Text input is not valid UTF-8");
@@ -260,6 +278,16 @@ core::Status AndroidExecutionContext::performTextInput(std::string_view utf8, bo
                                   static_cast<int32_t>(typed.size()));
     if (!status) return status;
     current.insert(cursor, typed);
+    if (std::getenv("MOSAIC_TEXT_INPUT_TRACE") != nullptr) {
+        std::string escaped;
+        for (const char ch : encodeUtf16(typed)) {
+            if (ch == '\n') escaped += "\\n";
+            else if (ch == '\r') escaped += "\\r";
+            else escaped.push_back(ch);
+        }
+        std::fprintf(stderr, "mosaic text input: insert '%s' at %zu -> len %zu\n",
+                     escaped.c_str(), cursor, current.size());
+    }
     editable->stringValue = encodeUtf16(current);
     editable->instanceFields[std::string(kSelectionField)] =
         {DexValueKind::Int32, static_cast<uint32_t>(cursor + typed.size())};
