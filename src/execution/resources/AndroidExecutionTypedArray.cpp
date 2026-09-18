@@ -92,11 +92,22 @@ core::Status AndroidExecutionContext::dispatchAndroidTypedArraySemantics(
                 for (const auto attributeHandle : xmlNode->objectList) {
                     const auto* xmlAttribute = object(attributeHandle);
                     if (xmlAttribute == nullptr || xmlAttribute->viewID != attributeID) continue;
+                    const uint32_t rawData = static_cast<uint32_t>(xmlAttribute->longValue);
+                    const uint8_t rawType = static_cast<uint8_t>(xmlAttribute->intValue);
+                    const std::string rawText = xmlAttribute->textValue;
+                    AndroidObjectHandle directText = 0;
+                    if (rawType == 0x03u && !rawText.empty()) {
+                        auto textStatus = internString(rawText, directText);
+                        if (!textStatus) return textStatus;
+                    }
                     state = mutableObject(typedArray);
                     if (state == nullptr) return invalid("TypedArray became invalid while reading XML attrs");
-                    state->indexedValues[index] =
-                        {DexValueKind::Int32, static_cast<uint32_t>(xmlAttribute->longValue)};
-                    state->indexedValueTypes[index] = static_cast<uint8_t>(xmlAttribute->intValue);
+                    state->indexedValues[index] = {DexValueKind::Int32, rawData};
+                    state->indexedValueTypes[index] = rawType;
+                    if (directText != 0) {
+                        state->bundleValues["text:" + std::to_string(index)] =
+                            {DexValueKind::ObjectReference, directText};
+                    }
                     populated = true;
                     break;
                 }
@@ -345,7 +356,40 @@ core::Status AndroidExecutionContext::dispatchAndroidTypedArraySemantics(
 
     if ((reference.name == "getString" || reference.name == "getText") &&
         request.argumentWords.size() == 2) {
-        result = {DexValueKind::ObjectReference, 0};
+        const uint32_t index = request.argumentWords[1];
+        const auto direct = typedArray->bundleValues.find("text:" + std::to_string(index));
+        if (direct != typedArray->bundleValues.end()) {
+            result = direct->second;
+            return core::Status::ok();
+        }
+        const auto found = typedArray->indexedValues.find(index);
+        if (found == typedArray->indexedValues.end()) {
+            result = {DexValueKind::ObjectReference, 0};
+            return core::Status::ok();
+        }
+        const uint8_t dataType = typedArray->indexedValueTypes.contains(index)
+            ? typedArray->indexedValueTypes.at(index) : 0u;
+        const uint32_t data = static_cast<uint32_t>(found->second.bits);
+        std::string text;
+        core::Status textStatus = core::Status::error(core::StatusCode::NotFound,
+                                                      "TypedArray text is unavailable");
+        if (resourceTable_ != nullptr && dataType == kTypeReference && data != 0) {
+            textStatus = resourceTable_->resolveString(data, text);
+        } else if (resourceTable_ != nullptr && dataType == 0x03u) {
+            textStatus = resourceTable_->resolveStringValue({dataType, data}, text);
+        }
+        if (!textStatus) {
+            if (textStatus.code == core::StatusCode::NotFound ||
+                textStatus.code == core::StatusCode::InvalidArgument) {
+                result = {DexValueKind::ObjectReference, 0};
+                return core::Status::ok();
+            }
+            return textStatus;
+        }
+        AndroidObjectHandle string = 0;
+        auto status = internString(std::move(text), string);
+        if (!status) return status;
+        result = {DexValueKind::ObjectReference, string};
         return core::Status::ok();
     }
     if (reference.name == "getColorStateList" &&

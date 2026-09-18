@@ -1,5 +1,6 @@
 #include <mosaicandroid/resources/AndroidResourceTable.h>
 #include "../../../core/AndroidExecutionInternal.h"
+#include "../../../resources/AndroidFrameworkResourceDefaults.generated.h"
 
 #include <array>
 #include <bit>
@@ -80,19 +81,21 @@ core::Status AndroidExecutionContext::populateTypedValue(AndroidObjectHandle typ
     auto* target = mutableObject(typedValueHandle);
     if (target == nullptr || target->classDescriptor != kTypedValue)
         return invalid("Resources.getValue target is not android.util.TypedValue");
-    if (resourceTable_ == nullptr)
-        return core::Status::error(core::StatusCode::NotFound,
-                                   "Resources.getValue has no resources.arsc table");
-
     AndroidResourceValue resourceValue;
-    if (resolveReferences) {
-        auto status = resourceTable_->resolveValue(resourceID, resourceValue);
-        if (!status) return status;
-    } else {
-        AndroidResourceEntry entry;
-        auto status = resourceTable_->lookup(resourceID, entry);
-        if (!status) return status;
-        resourceValue = entry.value;
+    const bool frameworkDefault = generated_framework_resources::resolve(resourceID, resourceValue);
+    if (!frameworkDefault) {
+        if (resourceTable_ == nullptr)
+            return core::Status::error(core::StatusCode::NotFound,
+                                       "Resources.getValue has no matching framework default or app table");
+        if (resolveReferences) {
+            auto status = resourceTable_->resolveValue(resourceID, resourceValue);
+            if (!status) return status;
+        } else {
+            AndroidResourceEntry entry;
+            auto status = resourceTable_->lookup(resourceID, entry);
+            if (!status) return status;
+            resourceValue = entry.value;
+        }
     }
 
     target->instanceFields[field("type", "I")] = {DexValueKind::Int32, resourceValue.dataType};
@@ -103,7 +106,7 @@ core::Status AndroidExecutionContext::populateTypedValue(AndroidObjectHandle typ
     target->instanceFields[field("density", "I")] = {DexValueKind::Int32, config_.profile.densityDpi};
 
     AndroidObjectHandle text = 0;
-    if (resourceValue.dataType == 0x03u) {  // TypedValue.TYPE_STRING
+    if (resourceValue.dataType == 0x03u && resourceTable_ != nullptr && !frameworkDefault) {
         std::string stringValue;
         auto status = resourceTable_->resolveString(resourceID, stringValue);
         if (status) {

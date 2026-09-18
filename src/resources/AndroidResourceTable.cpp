@@ -38,6 +38,25 @@ core::Status notFound(std::string message) {
     return core::Status::error(core::StatusCode::NotFound, std::move(message));
 }
 
+// Diagnostics must name the missing resource: a raw table miss otherwise hides which
+// framework/app resource a guest tries to resolve, and reverse-mapping the identifier
+// keeps the failure attributable to a concrete resource name in execution traces.
+std::string describeResourceID(uint32_t resourceID,
+                               const std::unordered_map<std::string, uint32_t>& identifiers) {
+    constexpr char kHexDigits[] = "0123456789abcdef";
+    std::string description = "0x";
+    for (int shift = 28; shift >= 0; shift -= 4)
+        description.push_back(kHexDigits[(resourceID >> shift) & 0x0fu]);
+    for (const auto& [name, identifier] : identifiers) {
+        if (identifier != resourceID) continue;
+        description += " (";
+        description += name;
+        description += ')';
+        break;
+    }
+    return description;
+}
+
 std::string decodePackageName(const uint8_t* package, uint16_t headerSize) {
     if (headerSize < 268) return {};
     std::string out;
@@ -365,7 +384,9 @@ uint32_t AndroidResourceTable::identifier(std::string_view name,
 core::Status AndroidResourceTable::lookup(uint32_t resourceID, AndroidResourceEntry& out) const {
     out = {};
     const auto found = entries_.find(resourceID);
-    if (found == entries_.end()) return notFound("Android resource ID is not present in table");
+    if (found == entries_.end())
+        return notFound("Android resource ID " + describeResourceID(resourceID, identifiers_) +
+                        " is not present in table");
     out = found->second.entry;
     return core::Status::ok();
 }
@@ -411,17 +432,22 @@ core::Status AndroidResourceTable::resolveBagValue(uint32_t resourceID,
     return resolveBagValue(found->second.parentResourceID, attributeResourceID, out, maximumDepth - 1u);
 }
 
-core::Status AndroidResourceTable::resolveString(uint32_t resourceID, std::string& out) const {
+core::Status AndroidResourceTable::resolveStringValue(
+    const AndroidResourceValue& value, std::string& out) const {
     out.clear();
-    AndroidResourceValue value;
-    auto status = resolveValue(resourceID, value);
-    if (!status) return status;
     if (value.dataType != kTypeString || value.data >= valueStrings_.size()) {
         return core::Status::error(core::StatusCode::InvalidArgument,
                                    "Android resource is not a valid string-pool value");
     }
     out = valueStrings_[value.data];
     return core::Status::ok();
+}
+
+core::Status AndroidResourceTable::resolveString(uint32_t resourceID, std::string& out) const {
+    AndroidResourceValue value;
+    auto status = resolveValue(resourceID, value);
+    if (!status) return status;
+    return resolveStringValue(value, out);
 }
 
 core::Status AndroidResourceTable::resolveFilePath(uint32_t resourceID, std::string& out) const {

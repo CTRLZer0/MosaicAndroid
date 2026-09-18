@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
+#include <cmath>
 #include <functional>
 
 namespace mosaic::android {
@@ -14,11 +16,38 @@ constexpr std::string_view kAnimatorSet = "Landroid/animation/AnimatorSet;";
 constexpr std::string_view kAnimatorSetBuilder = "Landroid/animation/AnimatorSet$Builder;";
 constexpr std::string_view kAnimatorInflater = "Landroid/animation/AnimatorInflater;";
 constexpr std::string_view kStateListAnimator = "Landroid/animation/StateListAnimator;";
+constexpr std::string_view kViewPropertyAnimator = "Landroid/view/ViewPropertyAnimator;";
+constexpr std::string_view kViewAnimation = "Landroid/view/animation/Animation;";
+constexpr std::string_view kTransformation = "Landroid/view/animation/Transformation;";
+constexpr std::string_view kLinearInterpolator = "Landroid/view/animation/LinearInterpolator;";
+constexpr std::string_view kAccelerateInterpolator = "Landroid/view/animation/AccelerateInterpolator;";
+constexpr std::string_view kDecelerateInterpolator = "Landroid/view/animation/DecelerateInterpolator;";
+constexpr std::string_view kAccelerateDecelerateInterpolator = "Landroid/view/animation/AccelerateDecelerateInterpolator;";
+constexpr std::string_view kOvershootInterpolator = "Landroid/view/animation/OvershootInterpolator;";
+constexpr std::string_view kAnticipateInterpolator = "Landroid/view/animation/AnticipateInterpolator;";
 constexpr int32_t kXmlStartTag = 2;
 constexpr int32_t kXmlEndTag = 3;
 
 std::string key(std::string_view name) {
     return std::string("android.animation:") + std::string(name);
+}
+
+std::string viewAnimationKey(std::string_view name) {
+    return std::string("android.view.animation:") + std::string(name);
+}
+
+DexResult viewAnimationFieldOr(const AndroidObjectInfo& object, std::string_view name,
+                               DexResult fallback) {
+    const auto it = object.instanceFields.find(viewAnimationKey(name));
+    return it == object.instanceFields.end() ? fallback : it->second;
+}
+
+float registerFloat(uint32_t word) {
+    return std::bit_cast<float>(word);
+}
+
+uint32_t floatRegister(float value) {
+    return std::bit_cast<uint32_t>(value);
 }
 
 DexResult fieldOr(const AndroidObjectInfo& object, std::string_view name, DexResult fallback) {
@@ -220,6 +249,416 @@ core::Status AndroidExecutionContext::dispatchAndroidAnimationSemantics(
     const DexMethodReference& reference, const DexInvokeRequest& request,
     DexResult& result, bool& handled) {
     handled = false;
+
+    if (reference.classDescriptor == "Landroid/view/animation/AnimationUtils;" &&
+        reference.name == "currentAnimationTimeMillis" &&
+        reference.prototypeDescriptor == "()J" && request.argumentWords.empty()) {
+        const auto now = std::chrono::steady_clock::now().time_since_epoch();
+        const auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+        result = {DexValueKind::Wide64, static_cast<uint64_t>(millis)};
+        handled = true;
+        return core::Status::ok();
+    }
+
+    const bool interpolatorClass =
+        reference.classDescriptor == kLinearInterpolator ||
+        reference.classDescriptor == kAccelerateInterpolator ||
+        reference.classDescriptor == kDecelerateInterpolator ||
+        reference.classDescriptor == kAccelerateDecelerateInterpolator ||
+        reference.classDescriptor == kOvershootInterpolator ||
+        reference.classDescriptor == kAnticipateInterpolator;
+
+    if (interpolatorClass && reference.name == "<init>" && !request.argumentWords.empty()) {
+        auto* state = mutableObject(request.argumentWords[0]);
+        if (state == nullptr) return invalid("Animation interpolator receiver is invalid");
+        float parameter = 1.0f;
+        if ((reference.classDescriptor == kAccelerateInterpolator ||
+             reference.classDescriptor == kDecelerateInterpolator ||
+             reference.classDescriptor == kOvershootInterpolator ||
+             reference.classDescriptor == kAnticipateInterpolator) &&
+            reference.prototypeDescriptor == "(F)V" && request.argumentWords.size() == 2) {
+            parameter = registerFloat(request.argumentWords[1]);
+        } else if (!(reference.prototypeDescriptor == "()V" ||
+                     reference.prototypeDescriptor ==
+                         "(Landroid/content/Context;Landroid/util/AttributeSet;)V")) {
+            return core::Status::ok();
+        }
+        state->instanceFields[viewAnimationKey("factor")] =
+            {DexValueKind::Int32, floatRegister(parameter)};
+        result.kind = DexValueKind::Void;
+        handled = true;
+        return core::Status::ok();
+    }
+
+    if (interpolatorClass && reference.name == "getInterpolation" &&
+        reference.prototypeDescriptor == "(F)F" && request.argumentWords.size() == 2) {
+        const auto* state = object(request.argumentWords[0]);
+        if (state == nullptr) return invalid("Animation interpolator receiver is invalid");
+        const float input = std::clamp(registerFloat(request.argumentWords[1]), 0.0f, 1.0f);
+        const float parameter = registerFloat(static_cast<uint32_t>(
+            viewAnimationFieldOr(*state, "factor",
+                                 {DexValueKind::Int32, floatRegister(1.0f)}).bits));
+        float value = input;
+        if (reference.classDescriptor == kAccelerateInterpolator) {
+            value = parameter == 1.0f ? input * input : std::pow(input, 2.0f * parameter);
+        } else if (reference.classDescriptor == kDecelerateInterpolator) {
+            value = parameter == 1.0f
+                ? 1.0f - (1.0f - input) * (1.0f - input)
+                : 1.0f - std::pow(1.0f - input, 2.0f * parameter);
+        } else if (reference.classDescriptor == kAccelerateDecelerateInterpolator) {
+            value = static_cast<float>(std::cos((input + 1.0f) * 3.14159265358979323846) / 2.0 + 0.5);
+        } else if (reference.classDescriptor == kOvershootInterpolator) {
+            const float t = input - 1.0f;
+            value = t * t * ((parameter + 1.0f) * t + parameter) + 1.0f;
+        } else if (reference.classDescriptor == kAnticipateInterpolator) {
+            value = input * input * ((parameter + 1.0f) * input - parameter);
+        }
+        result = {DexValueKind::Int32, floatRegister(value)};
+        handled = true;
+        return core::Status::ok();
+    }
+
+    if (reference.classDescriptor == kTransformation) {
+        if (reference.name == "<init>" && reference.prototypeDescriptor == "()V" &&
+            request.argumentWords.size() == 1) {
+            auto* state = mutableObject(request.argumentWords[0]);
+            if (state == nullptr) return invalid("Transformation receiver is invalid");
+            state->instanceFields[viewAnimationKey("alpha")] =
+                {DexValueKind::Int32, floatRegister(1.0f)};
+            result.kind = DexValueKind::Void; handled = true; return core::Status::ok();
+        }
+        if (request.argumentWords.empty()) return core::Status::ok();
+        auto* state = mutableObject(request.argumentWords[0]);
+        if (state == nullptr) return invalid("Transformation receiver is invalid");
+        if (reference.name == "clear" && reference.prototypeDescriptor == "()V") {
+            state->instanceFields[viewAnimationKey("alpha")] =
+                {DexValueKind::Int32, floatRegister(1.0f)};
+            result.kind = DexValueKind::Void; handled = true; return core::Status::ok();
+        }
+        if (reference.name == "setAlpha" && reference.prototypeDescriptor == "(F)V" &&
+            request.argumentWords.size() == 2) {
+            state->instanceFields[viewAnimationKey("alpha")] =
+                {DexValueKind::Int32, request.argumentWords[1]};
+            result.kind = DexValueKind::Void; handled = true; return core::Status::ok();
+        }
+        if (reference.name == "getAlpha" && reference.prototypeDescriptor == "()F") {
+            result = viewAnimationFieldOr(*state, "alpha",
+                {DexValueKind::Int32, floatRegister(1.0f)});
+            handled = true; return core::Status::ok();
+        }
+    }
+
+    if (reference.classDescriptor == kViewAnimation) {
+        if (reference.name == "<init>" && reference.prototypeDescriptor == "()V" &&
+            request.argumentWords.size() == 1) {
+            auto* animation = mutableObject(request.argumentWords[0]);
+            if (animation == nullptr) return invalid("Animation receiver is invalid");
+            animation->instanceFields[viewAnimationKey("duration")] = {DexValueKind::Wide64, 0u};
+            animation->instanceFields[viewAnimationKey("startOffset")] = {DexValueKind::Wide64, 0u};
+            animation->instanceFields[viewAnimationKey("repeatCount")] = {DexValueKind::Int32, 0u};
+            animation->instanceFields[viewAnimationKey("repeatMode")] = {DexValueKind::Int32, 1u};
+            animation->instanceFields[viewAnimationKey("fillBefore")] = {DexValueKind::Int32, 1u};
+            animation->instanceFields[viewAnimationKey("fillAfter")] = {DexValueKind::Int32, 0u};
+            animation->instanceFields[viewAnimationKey("started")] = {DexValueKind::Int32, 0u};
+            animation->instanceFields[viewAnimationKey("ended")] = {DexValueKind::Int32, 0u};
+            animation->instanceFields[viewAnimationKey("initialized")] = {DexValueKind::Int32, 0u};
+            result.kind = DexValueKind::Void; handled = true; return core::Status::ok();
+        }
+        if (request.argumentWords.empty()) return core::Status::ok();
+        auto* animation = mutableObject(request.argumentWords[0]);
+        if (animation == nullptr) return invalid("Animation receiver is invalid");
+        if (reference.name == "setDuration" && reference.prototypeDescriptor == "(J)V" &&
+            request.argumentWords.size() == 3) {
+            const uint64_t value = static_cast<uint64_t>(request.argumentWords[1]) |
+                (static_cast<uint64_t>(request.argumentWords[2]) << 32u);
+            animation->instanceFields[viewAnimationKey("duration")] = {DexValueKind::Wide64, value};
+            result.kind = DexValueKind::Void; handled = true; return core::Status::ok();
+        }
+        if (reference.name == "getDuration" && reference.prototypeDescriptor == "()J") {
+            result = viewAnimationFieldOr(*animation, "duration", {DexValueKind::Wide64, 0u});
+            handled = true; return core::Status::ok();
+        }
+        if (reference.name == "setStartOffset" && reference.prototypeDescriptor == "(J)V" &&
+            request.argumentWords.size() == 3) {
+            const uint64_t value = static_cast<uint64_t>(request.argumentWords[1]) |
+                (static_cast<uint64_t>(request.argumentWords[2]) << 32u);
+            animation->instanceFields[viewAnimationKey("startOffset")] = {DexValueKind::Wide64, value};
+            result.kind = DexValueKind::Void; handled = true; return core::Status::ok();
+        }
+        if (reference.name == "getStartOffset" && reference.prototypeDescriptor == "()J") {
+            result = viewAnimationFieldOr(*animation, "startOffset", {DexValueKind::Wide64, 0u});
+            handled = true; return core::Status::ok();
+        }
+        if (reference.name == "setInterpolator" &&
+            reference.prototypeDescriptor == "(Landroid/view/animation/Interpolator;)V" &&
+            request.argumentWords.size() == 2) {
+            animation->instanceFields[viewAnimationKey("interpolator")] =
+                {DexValueKind::ObjectReference, request.argumentWords[1]};
+            result.kind = DexValueKind::Void; handled = true; return core::Status::ok();
+        }
+        if (reference.name == "setAnimationListener" &&
+            reference.prototypeDescriptor == "(Landroid/view/animation/Animation$AnimationListener;)V" &&
+            request.argumentWords.size() == 2) {
+            animation->callbackHandle = request.argumentWords[1];
+            result.kind = DexValueKind::Void; handled = true; return core::Status::ok();
+        }
+        if ((reference.name == "setFillBefore" || reference.name == "setFillAfter") &&
+            reference.prototypeDescriptor == "(Z)V" && request.argumentWords.size() == 2) {
+            animation->instanceFields[viewAnimationKey(reference.name == "setFillBefore" ?
+                "fillBefore" : "fillAfter")] = {DexValueKind::Int32, request.argumentWords[1] != 0};
+            result.kind = DexValueKind::Void; handled = true; return core::Status::ok();
+        }
+        if ((reference.name == "getFillBefore" || reference.name == "getFillAfter") &&
+            reference.prototypeDescriptor == "()Z") {
+            const auto name = reference.name == "getFillBefore" ? "fillBefore" : "fillAfter";
+            result = viewAnimationFieldOr(*animation, name,
+                {DexValueKind::Int32, reference.name == "getFillBefore" ? 1u : 0u});
+            handled = true; return core::Status::ok();
+        }
+        if ((reference.name == "setRepeatCount" || reference.name == "setRepeatMode") &&
+            reference.prototypeDescriptor == "(I)V" && request.argumentWords.size() == 2) {
+            animation->instanceFields[viewAnimationKey(reference.name == "setRepeatCount" ?
+                "repeatCount" : "repeatMode")] = {DexValueKind::Int32, request.argumentWords[1]};
+            result.kind = DexValueKind::Void; handled = true; return core::Status::ok();
+        }
+        if ((reference.name == "getRepeatCount" || reference.name == "getRepeatMode") &&
+            reference.prototypeDescriptor == "()I") {
+            const auto name = reference.name == "getRepeatCount" ? "repeatCount" : "repeatMode";
+            result = viewAnimationFieldOr(*animation, name,
+                {DexValueKind::Int32, reference.name == "getRepeatMode" ? 1u : 0u});
+            handled = true; return core::Status::ok();
+        }
+        if (reference.name == "initialize" && reference.prototypeDescriptor == "(IIII)V" &&
+            request.argumentWords.size() == 5) {
+            animation->instanceFields[viewAnimationKey("initialized")] = {DexValueKind::Int32, 1u};
+            result.kind = DexValueKind::Void; handled = true; return core::Status::ok();
+        }
+        if (reference.name == "isInitialized" && reference.prototypeDescriptor == "()Z") {
+            result = viewAnimationFieldOr(*animation, "initialized", {DexValueKind::Int32, 0u});
+            handled = true; return core::Status::ok();
+        }
+        if ((reference.name == "reset" || reference.name == "cancel") &&
+            reference.prototypeDescriptor == "()V") {
+            animation->instanceFields[viewAnimationKey("started")] = {DexValueKind::Int32, 0u};
+            animation->instanceFields[viewAnimationKey("ended")] =
+                {DexValueKind::Int32, reference.name == "cancel" ? 1u : 0u};
+            if (reference.name == "reset")
+                animation->instanceFields[viewAnimationKey("initialized")] = {DexValueKind::Int32, 0u};
+            result.kind = DexValueKind::Void; handled = true; return core::Status::ok();
+        }
+        if (reference.name == "start" && reference.prototypeDescriptor == "()V") {
+            animation->instanceFields[viewAnimationKey("started")] = {DexValueKind::Int32, 1u};
+            animation->instanceFields[viewAnimationKey("ended")] = {DexValueKind::Int32, 0u};
+            result.kind = DexValueKind::Void; handled = true; return core::Status::ok();
+        }
+        if ((reference.name == "hasStarted" || reference.name == "hasEnded") &&
+            reference.prototypeDescriptor == "()Z") {
+            result = viewAnimationFieldOr(*animation, reference.name == "hasStarted" ?
+                "started" : "ended", {DexValueKind::Int32, 0u});
+            handled = true; return core::Status::ok();
+        }
+        if (reference.name == "applyTransformation" &&
+            reference.prototypeDescriptor == "(FLandroid/view/animation/Transformation;)V" &&
+            request.argumentWords.size() == 3) {
+            result.kind = DexValueKind::Void; handled = true; return core::Status::ok();
+        }
+    }
+
+    // android.view.ViewPropertyAnimator: AndroidX and Material chain property changes and rely
+    // on the animation finishing before they continue (hiding a view, revealing a container).
+    // Mosaic applies each property to the target view immediately — the same zero-duration
+    // strategy used for every other animation — and reports start/end synchronously so guest
+    // listeners observe the transition they expect.
+    if (reference.classDescriptor == kViewPropertyAnimator) {
+        if (request.kind != DexInvokeKind::Static && !request.argumentWords.empty()) {
+            auto* animatorObject = mutableObject(request.argumentWords[0]);
+            if (animatorObject == nullptr)
+                return invalid("ViewPropertyAnimator receiver is invalid");
+            AndroidObjectHandle targetHandle = animatorObject->relatedHandle;
+            auto* target = mutableObject(targetHandle);
+            auto key = [](std::string_view name) {
+                return std::string("android.view.View:") + std::string(name);
+            };
+            auto setFloatProperty = [&](std::string_view name, float value) {
+                if (target == nullptr) return;
+                target->instanceFields[key(name)] = {DexValueKind::Int32, std::bit_cast<uint32_t>(value)};
+            };
+            auto readIntProperty = [&](std::string_view name) -> int32_t {
+                if (target == nullptr) return 0;
+                const auto found = target->instanceFields.find(key(name));
+                return found == target->instanceFields.end() ? 0 : static_cast<int32_t>(found->second.bits);
+            };
+            struct FloatMethod { std::string_view name; std::string_view property; };
+            static constexpr FloatMethod kDirect[] = {
+                {"translationX", "translationX"}, {"translationY", "translationY"},
+                {"translationZ", "translationZ"}, {"rotation", "rotation"},
+                {"rotationX", "rotationX"},       {"rotationY", "rotationY"},
+                {"scaleX", "scaleX"},             {"scaleY", "scaleY"},
+                {"alpha", "alpha"},               {"pivotX", "pivotX"},
+                {"pivotY", "pivotY"},
+            };
+            for (const auto& method : kDirect) {
+                if (reference.name != method.name ||
+                    reference.prototypeDescriptor != "(F)Landroid/view/ViewPropertyAnimator;" ||
+                    request.argumentWords.size() != 2)
+                    continue;
+                setFloatProperty(method.property, std::bit_cast<float>(request.argumentWords[1]));
+                result = {DexValueKind::ObjectReference, request.argumentWords[0]};
+                handled = true;
+                return core::Status::ok();
+            }
+            // x/y address the visual position, which is the layout edge plus its translation.
+            if ((reference.name == "x" || reference.name == "y") &&
+                reference.prototypeDescriptor == "(F)Landroid/view/ViewPropertyAnimator;" &&
+                request.argumentWords.size() == 2) {
+                const bool horizontal = reference.name == "x";
+                const float value = std::bit_cast<float>(request.argumentWords[1]);
+                const int32_t origin = readIntProperty(horizontal ? "left" : "top");
+                setFloatProperty(horizontal ? "translationX" : "translationY",
+                                 value - static_cast<float>(origin));
+                result = {DexValueKind::ObjectReference, request.argumentWords[0]};
+                handled = true;
+                return core::Status::ok();
+            }
+            const bool relative = reference.name.ends_with("By");
+            if (relative && reference.prototypeDescriptor == "(F)Landroid/view/ViewPropertyAnimator;" &&
+                request.argumentWords.size() == 2) {
+                const std::string_view property = reference.name.substr(0, reference.name.size() - 2);
+                auto* current = mutableObject(targetHandle);
+                float currentValue = 0.0f;
+                if (current != nullptr) {
+                    const auto found = current->instanceFields.find(key(property));
+                    if (found != current->instanceFields.end())
+                        currentValue =
+                            std::bit_cast<float>(static_cast<uint32_t>(found->second.bits));
+                }
+                setFloatProperty(property,
+                                 currentValue + std::bit_cast<float>(request.argumentWords[1]));
+                result = {DexValueKind::ObjectReference, request.argumentWords[0]};
+                handled = true;
+                return core::Status::ok();
+            }
+            if ((reference.name == "setDuration" || reference.name == "setStartDelay") &&
+                reference.prototypeDescriptor == "(J)Landroid/view/ViewPropertyAnimator;" &&
+                request.argumentWords.size() == 3) {
+                animatorObject->instanceFields[key(reference.name)] = {
+                    DexValueKind::Wide64,
+                    static_cast<uint64_t>(request.argumentWords[1]) |
+                        (static_cast<uint64_t>(request.argumentWords[2]) << 32u)};
+                result = {DexValueKind::ObjectReference, request.argumentWords[0]};
+                handled = true;
+                return core::Status::ok();
+            }
+            const bool storesReference = reference.name == "setListener" ||
+                                         reference.name == "setUpdateListener" ||
+                                         reference.name == "setInterpolator" ||
+                                         reference.name == "withStartAction" ||
+                                         reference.name == "withEndAction";
+            if (storesReference && request.argumentWords.size() == 2 &&
+                reference.prototypeDescriptor.starts_with("(L") &&
+                reference.prototypeDescriptor.ends_with(")Landroid/view/ViewPropertyAnimator;")) {
+                animatorObject->instanceFields[key(reference.name)] =
+                    {DexValueKind::ObjectReference, request.argumentWords[1]};
+                result = {DexValueKind::ObjectReference, request.argumentWords[0]};
+                handled = true;
+                return core::Status::ok();
+            }
+            if (reference.name == "withLayer" && reference.prototypeDescriptor == "()Landroid/view/ViewPropertyAnimator;") {
+                result = {DexValueKind::ObjectReference, request.argumentWords[0]};
+                handled = true;
+                return core::Status::ok();
+            }
+            if (reference.name == "start" && reference.prototypeDescriptor == "()V") {
+                // Zero-duration: run the queued actions and the end listener now, using normal
+                // guest dispatch so interpreted DEX listeners run like any other callback.
+                auto invokeRunnable = [&](AndroidObjectHandle runnable) -> core::Status {
+                    if (runnable == 0 || object(runnable) == nullptr) return core::Status::ok();
+                    const LoadedDex* dex = nullptr;
+                    DexMethodDefinition method;
+                    std::string frameworkClass;
+                    auto status = resolveVirtualTarget(runnable, "run", "()V", dex, method,
+                                                       frameworkClass);
+                    if (!status) return status;
+                    if (dex != nullptr) {
+                        DexResult callback;
+                        const DexRegister incoming[] = {runnable};
+                        return executeDefinedMethodInternal(*dex, method, incoming, 0, callback);
+                    }
+                    DexMethodReference proxy;
+                    proxy.classDescriptor = frameworkClass.empty() ? std::string("Ljava/lang/Object;")
+                                                                   : frameworkClass;
+                    proxy.name = "run";
+                    proxy.prototypeDescriptor = "()V";
+                    const DexRegister words[] = {runnable};
+                    const DexInvokeRequest proxyRequest{DexInvokeKind::Virtual, 0, 0, words};
+                    DexResult callback;
+                    return dispatchFramework(proxy, proxyRequest, callback);
+                };
+                auto invokeListener = [&](AndroidObjectHandle listener,
+                                          std::string_view methodName) -> core::Status {
+                    if (listener == 0 || object(listener) == nullptr) return core::Status::ok();
+                    const LoadedDex* dex = nullptr;
+                    DexMethodDefinition method;
+                    std::string frameworkClass;
+                    auto status = resolveVirtualTarget(listener, methodName,
+                                                       "(Landroid/animation/Animator;)V", dex,
+                                                       method, frameworkClass);
+                    if (!status) return status;
+                    if (dex != nullptr) {
+                        DexResult callback;
+                        const DexRegister incoming[] = {listener, request.argumentWords[0]};
+                        return executeDefinedMethodInternal(*dex, method, incoming, 0, callback);
+                    }
+                    DexMethodReference proxy;
+                    proxy.classDescriptor = frameworkClass.empty() ? std::string("Ljava/lang/Object;")
+                                                                   : frameworkClass;
+                    proxy.name = std::string(methodName);
+                    proxy.prototypeDescriptor = "(Landroid/animation/Animator;)V";
+                    const DexRegister words[] = {listener, request.argumentWords[0]};
+                    const DexInvokeRequest proxyRequest{DexInvokeKind::Virtual, 0, 0, words};
+                    DexResult callback;
+                    return dispatchFramework(proxy, proxyRequest, callback);
+                };
+                auto stored = [&](std::string_view name) -> AndroidObjectHandle {
+                    if (animatorObject == nullptr) return 0;
+                    const auto found = animatorObject->instanceFields.find(key(name));
+                    return found == animatorObject->instanceFields.end()
+                               ? 0u
+                               : static_cast<AndroidObjectHandle>(found->second.bits);
+                };
+                auto status = invokeRunnable(stored("withStartAction"));
+                if (!status) return status;
+                auto* listenerState = animatorObject;
+                if (listenerState != nullptr) {
+                    const AndroidObjectHandle listener = stored("setListener");
+                    if (listener != 0) {
+                        const auto* listenerObject = object(listener);
+                        if (listenerObject != nullptr) {
+                            status = invokeListener(listener, "onAnimationStart");
+                            if (!status) return status;
+                        }
+                    }
+                }
+                status = invokeRunnable(stored("withEndAction"));
+                if (!status) return status;
+                const AndroidObjectHandle listener = stored("setListener");
+                if (listener != 0) {
+                    status = invokeListener(listener, "onAnimationEnd");
+                    if (!status) return status;
+                }
+                result.kind = DexValueKind::Void;
+                handled = true;
+                return core::Status::ok();
+            }
+            if (reference.name == "cancel" && reference.prototypeDescriptor == "()V") {
+                result.kind = DexValueKind::Void;
+                handled = true;
+                return core::Status::ok();
+            }
+        }
+        return core::Status::ok();
+    }
+
     if (reference.classDescriptor == kStateListAnimator) {
         if (reference.name == "<init>" && reference.prototypeDescriptor == "()V" &&
             request.argumentWords.size() == 1) {
@@ -405,8 +844,12 @@ core::Status AndroidExecutionContext::dispatchAndroidAnimationSemantics(
         const auto* values = object(request.argumentWords[2]);
         const std::string_view expected = reference.name == "ofFloat" ? "[F" : "[I";
         const bool stringProperty = property != nullptr && property->kind == AndroidObjectKind::String;
-        const bool objectProperty = property != nullptr &&
-            property->classDescriptor == "Landroid/util/Property;";
+        bool objectProperty = false;
+        if (property != nullptr && !stringProperty) {
+            auto propertyStatus = isDescriptorAssignableFrom(
+                "Landroid/util/Property;", property->classDescriptor, objectProperty);
+            if (!propertyStatus) return propertyStatus;
+        }
         if ((!stringProperty && !objectProperty) || values == nullptr ||
             values->arrayDescriptor != expected)
             return invalid("ObjectAnimator primitive factory arguments are invalid");
@@ -421,6 +864,46 @@ core::Status AndroidExecutionContext::dispatchAndroidAnimationSemantics(
             {DexValueKind::ObjectReference, request.argumentWords[1]};
         state->instanceFields[key("values")] =
             {DexValueKind::ObjectReference, request.argumentWords[2]};
+        state->instanceFields[key("duration")] = {DexValueKind::Wide64, 300u};
+        result = {DexValueKind::ObjectReference, animator};
+        handled = true;
+        return core::Status::ok();
+    }
+
+    const bool objectValueFactory = reference.classDescriptor == kObjectAnimator &&
+        reference.name == "ofObject" && request.argumentWords.size() == 4 &&
+        (reference.prototypeDescriptor ==
+             "(Ljava/lang/Object;Ljava/lang/String;Landroid/animation/TypeEvaluator;[Ljava/lang/Object;)Landroid/animation/ObjectAnimator;" ||
+         reference.prototypeDescriptor ==
+             "(Ljava/lang/Object;Landroid/util/Property;Landroid/animation/TypeEvaluator;[Ljava/lang/Object;)Landroid/animation/ObjectAnimator;");
+    if (objectValueFactory) {
+        if (request.argumentWords[0] == 0 || object(request.argumentWords[0]) == nullptr)
+            return invalid("ObjectAnimator.ofObject target is invalid");
+        const auto* property = object(request.argumentWords[1]);
+        const auto* values = object(request.argumentWords[3]);
+        const bool stringProperty = property != nullptr && property->kind == AndroidObjectKind::String;
+        bool objectProperty = false;
+        if (property != nullptr && !stringProperty) {
+            auto propertyStatus = isDescriptorAssignableFrom(
+                "Landroid/util/Property;", property->classDescriptor, objectProperty);
+            if (!propertyStatus) return propertyStatus;
+        }
+        if ((!stringProperty && !objectProperty) || values == nullptr || values->arrayDescriptor.empty() ||
+            values->arrayDescriptor.front() != '[')
+            return invalid("ObjectAnimator.ofObject arguments are invalid");
+        AndroidObjectHandle animator = 0;
+        auto status = allocateObject(std::string(kObjectAnimator), animator);
+        if (!status) return status;
+        auto* state = mutableObject(animator);
+        if (state == nullptr) return invalid("ObjectAnimator.ofObject allocation lost state");
+        state->relatedHandle = request.argumentWords[0];
+        state->textValue = property->stringValue;
+        state->instanceFields[key("property")] =
+            {DexValueKind::ObjectReference, request.argumentWords[1]};
+        state->instanceFields[key("evaluator")] =
+            {DexValueKind::ObjectReference, request.argumentWords[2]};
+        state->instanceFields[key("values")] =
+            {DexValueKind::ObjectReference, request.argumentWords[3]};
         state->instanceFields[key("duration")] = {DexValueKind::Wide64, 300u};
         result = {DexValueKind::ObjectReference, animator};
         handled = true;
@@ -539,11 +1022,69 @@ core::Status AndroidExecutionContext::dispatchAndroidAnimationSemantics(
     }
     if ((reference.name == "start" || reference.name == "end" || reference.name == "cancel") &&
         reference.prototypeDescriptor == "()V") {
-        animator->instanceFields[key("started")] = {DexValueKind::Int32, reference.name == "start" ? 1u : 0u};
-        animator->instanceFields[key("running")] = {DexValueKind::Int32, reference.name == "start" ? 1u : 0u};
-        if (reference.name != "start")
-            animator->instanceFields[key("fraction")] = {DexValueKind::Int32, std::bit_cast<uint32_t>(1.0f)};
-        result.kind = DexValueKind::Void; handled = true; return core::Status::ok();
+        const AndroidObjectHandle animatorHandle = request.argumentWords[0];
+        const auto listeners = animator->lifecycleCallbacks;
+        auto notifyListeners = [&](std::string_view methodName) -> core::Status {
+            for (const AndroidObjectHandle listener : listeners) {
+                if (listener == 0 || object(listener) == nullptr) continue;
+                const LoadedDex* listenerDex = nullptr;
+                DexMethodDefinition callback;
+                std::string frameworkClass;
+                auto status = resolveVirtualTarget(
+                    listener, methodName, "(Landroid/animation/Animator;)V",
+                    listenerDex, callback, frameworkClass);
+                if (!status) {
+                    if (status.code == core::StatusCode::NotFound) continue;
+                    return status;
+                }
+                // AnimatorListenerAdapter's inherited methods are framework no-ops.
+                if (listenerDex == nullptr) continue;
+                const DexRegister words[] = {listener, animatorHandle};
+                DexResult callbackResult;
+                status = executeDefinedMethodInternal(*listenerDex, callback, words, 0, callbackResult);
+                if (!status) return status;
+                if (callbackResult.kind != DexValueKind::Void)
+                    return invalid("Animator listener callback returned non-void");
+            }
+            return core::Status::ok();
+        };
+
+        if (reference.name == "start") {
+            animator->instanceFields[key("started")] = {DexValueKind::Int32, 1u};
+            animator->instanceFields[key("running")] = {DexValueKind::Int32, 1u};
+            animator->instanceFields[key("fraction")] =
+                {DexValueKind::Int32, std::bit_cast<uint32_t>(0.0f)};
+            auto status = notifyListeners("onAnimationStart");
+            if (!status) return status;
+
+            // Mosaic presents semantic state directly, so animations complete in
+            // zero host time instead of interpreting every intermediate frame.
+            animator = mutableObject(animatorHandle);
+            if (animator == nullptr) return invalid("Animator state was lost during start callback");
+            animator->instanceFields[key("fraction")] =
+                {DexValueKind::Int32, std::bit_cast<uint32_t>(1.0f)};
+            animator->instanceFields[key("running")] = {DexValueKind::Int32, 0u};
+            animator->instanceFields[key("started")] = {DexValueKind::Int32, 0u};
+            status = notifyListeners("onAnimationEnd");
+            if (!status) return status;
+        } else if (reference.name == "cancel") {
+            animator->instanceFields[key("running")] = {DexValueKind::Int32, 0u};
+            animator->instanceFields[key("started")] = {DexValueKind::Int32, 0u};
+            auto status = notifyListeners("onAnimationCancel");
+            if (!status) return status;
+            status = notifyListeners("onAnimationEnd");
+            if (!status) return status;
+        } else {
+            animator->instanceFields[key("fraction")] =
+                {DexValueKind::Int32, std::bit_cast<uint32_t>(1.0f)};
+            animator->instanceFields[key("running")] = {DexValueKind::Int32, 0u};
+            animator->instanceFields[key("started")] = {DexValueKind::Int32, 0u};
+            auto status = notifyListeners("onAnimationEnd");
+            if (!status) return status;
+        }
+        result.kind = DexValueKind::Void;
+        handled = true;
+        return core::Status::ok();
     }
     if ((reference.name == "isRunning" || reference.name == "isStarted") &&
         reference.prototypeDescriptor == "()Z") {

@@ -10,20 +10,7 @@ using namespace execution_detail;
 namespace {
 namespace fs = std::filesystem;
 constexpr std::string_view kFile = "Ljava/io/File;";
-
-std::string normalizedGuestPath(std::string_view value) {
-    if (value.empty()) return {};
-    fs::path path(value);
-    return path.lexically_normal().generic_string();
-}
-
-std::string joinGuestPath(std::string_view parent, std::string_view child) {
-    if (parent.empty()) return normalizedGuestPath(child);
-    if (child.empty()) return normalizedGuestPath(parent);
-    fs::path path(parent);
-    path /= fs::path(child);
-    return path.lexically_normal().generic_string();
-}
+constexpr std::string_view kPath = "Ljava/nio/file/Path;";
 }
 
 core::Status AndroidExecutionContext::dispatchJavaIoSemantics(
@@ -103,13 +90,64 @@ core::Status AndroidExecutionContext::dispatchJavaIoSemantics(
     if (file == nullptr || file->classDescriptor != kFile)
         return invalid("java.io.File receiver is invalid");
 
+    if (reference.name == "toPath" &&
+        reference.prototypeDescriptor == "()Ljava/nio/file/Path;" &&
+        request.argumentWords.size() == 1) {
+        // java.nio.file.Path and java.io.File address the same file: the Path wrapper keeps
+        // the guest path so both APIs stay interchangeable for the guest.
+        AndroidObjectHandle path = 0;
+        auto status = allocateObject(std::string(kPath), path);
+        if (!status) return status;
+        auto* wrapper = mutableObject(path);
+        if (wrapper == nullptr) return invalid("File.toPath allocation lost state");
+        wrapper->stringValue = file->stringValue;
+        result = {DexValueKind::ObjectReference, path};
+        return core::Status::ok();
+    }
     if ((reference.name == "getPath" || reference.name == "toString" ||
-         reference.name == "getAbsolutePath") &&
+         reference.name == "getAbsolutePath" || reference.name == "getCanonicalPath") &&
         reference.prototypeDescriptor == "()Ljava/lang/String;") {
-        const std::string value = reference.name == "getAbsolutePath" ? guestAbsolute(*file) : file->stringValue;
+        const bool absolute = reference.name == "getAbsolutePath" ||
+                              reference.name == "getCanonicalPath";
+        const std::string value = absolute ? guestAbsolute(*file) : file->stringValue;
         AndroidObjectHandle text = 0;
         auto status = internString(value, text); if (!status) return status;
         result = {DexValueKind::ObjectReference, text};
+        return core::Status::ok();
+    }
+    if ((reference.name == "getAbsoluteFile" || reference.name == "getCanonicalFile") &&
+        reference.prototypeDescriptor == "()Ljava/io/File;") {
+        AndroidObjectHandle absolute = 0;
+        auto status = allocateFile(guestAbsolute(*file), absolute);
+        if (!status) return status;
+        result = {DexValueKind::ObjectReference, absolute};
+        return core::Status::ok();
+    }
+    if (reference.name == "isAbsolute" && reference.prototypeDescriptor == "()Z") {
+        result = {DexValueKind::Int32, fs::path(file->stringValue).is_absolute() ? 1u : 0u};
+        return core::Status::ok();
+    }
+    if (reference.name == "compareTo" &&
+        reference.prototypeDescriptor == "(Ljava/io/File;)I" && request.argumentWords.size() == 2) {
+        const auto* other = object(request.argumentWords[1]);
+        if (other == nullptr || other->classDescriptor != kFile)
+            return invalid("java.io.File.compareTo requires File");
+        const int comparison = file->stringValue.compare(other->stringValue);
+        result = {DexValueKind::Int32, comparison < 0 ? 0xffffffffu : (comparison > 0 ? 1u : 0u)};
+        return core::Status::ok();
+    }
+    if (reference.name == "equals" &&
+        reference.prototypeDescriptor == "(Ljava/lang/Object;)Z" && request.argumentWords.size() == 2) {
+        const auto* other = object(request.argumentWords[1]);
+        result = {DexValueKind::Int32,
+                  other != nullptr && other->classDescriptor == kFile &&
+                          other->stringValue == file->stringValue ? 1u : 0u};
+        return core::Status::ok();
+    }
+    if (reference.name == "hashCode" && reference.prototypeDescriptor == "()I") {
+        uint32_t hash = 0;
+        for (const unsigned char ch : file->stringValue) hash = hash * 31u + ch;
+        result = {DexValueKind::Int32, hash ^ 1234321u};
         return core::Status::ok();
     }
     if (reference.name == "getName" && reference.prototypeDescriptor == "()Ljava/lang/String;") {

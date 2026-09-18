@@ -316,6 +316,22 @@ core::Status AndroidExecutionContext::dispatchAndroidXmlSemantics(
         if (attribute != nullptr) value = static_cast<int32_t>(attribute->longValue);
         result = {DexValueKind::Int32, static_cast<uint32_t>(value)}; return core::Status::ok();
     }
+    if (reference.name == "getAttributeResourceValue" &&
+        reference.prototypeDescriptor == "(II)I" && request.argumentWords.size() == 3) {
+        const auto* attribute = attributeAt(*this, node, request.argumentWords[1]);
+        const uint32_t value = attribute != nullptr && attribute->intValue == 0x01
+            ? static_cast<uint32_t>(attribute->longValue) : request.argumentWords[2];
+        result = {DexValueKind::Int32, value}; return core::Status::ok();
+    }
+    if (reference.name == "getAttributeResourceValue" &&
+        reference.prototypeDescriptor == "(Ljava/lang/String;Ljava/lang/String;I)I" &&
+        request.argumentWords.size() == 4) {
+        const auto* name = object(request.argumentWords[2]);
+        const auto* attribute = name == nullptr ? nullptr : findAttribute(name->stringValue);
+        const uint32_t value = attribute != nullptr && attribute->intValue == 0x01
+            ? static_cast<uint32_t>(attribute->longValue) : request.argumentWords[3];
+        result = {DexValueKind::Int32, value}; return core::Status::ok();
+    }
     if (reference.name == "getStyleAttribute" && reference.prototypeDescriptor == "()I") {
         const auto* attribute = findAttribute("style");
         result = {DexValueKind::Int32, attribute == nullptr ? 0u : static_cast<uint32_t>(attribute->longValue)};

@@ -13,6 +13,8 @@
 #include <array>
 #include <span>
 #include "../core/AndroidExecutionInternal.h"
+#include "AndroidFrameworkHierarchy.generated.h"
+#include "JavaBaseHierarchy.generated.h"
 
 namespace mosaic::android {
 using namespace execution_detail;
@@ -215,6 +217,27 @@ core::Status AndroidExecutionContext::findAppMethod(std::string_view classDescri
                                "Android method is outside application DEX definitions");
 }
 
+core::Status AndroidExecutionContext::isInflatableViewType(std::string_view classDescriptor,
+                                                           bool& out) const {
+    out = false;
+    if (classDescriptor.empty()) return core::Status::ok();
+    const LoadedDex* dex = nullptr;
+    DexClassDefinition definition;
+    auto status = findAppClass(classDescriptor, dex, definition);
+    if (status) {
+        out = true;
+        return core::Status::ok();
+    }
+    if (status.code != core::StatusCode::NotFound) return status;
+    // Framework layout elements are the View types the semantic model knows about, which is
+    // the same relation data used for casts and assignability.
+    bool viewType = false;
+    status = isDescriptorAssignableFrom("Landroid/view/View;", classDescriptor, viewType);
+    if (!status) return status;
+    out = viewType;
+    return core::Status::ok();
+}
+
 core::Status AndroidExecutionContext::resolveVirtualTarget(
     AndroidObjectHandle receiver,
     std::string_view name,
@@ -310,6 +333,10 @@ core::Status AndroidExecutionContext::isDescriptorAssignableFrom(
             if (status.code != core::StatusCode::NotFound) return status;
             for (const auto supertype : frameworkDirectSupertypes(current))
                 pending.emplace_back(supertype);
+            generated_framework_hierarchy::appendDirectSupertypes(
+                current, [&](std::string_view supertype) { pending.emplace_back(supertype); });
+            generated_java_base_hierarchy::appendDirectSupertypes(
+                current, [&](std::string_view supertype) { pending.emplace_back(supertype); });
             continue;
         }
         if (!definition.superclassDescriptor.empty())

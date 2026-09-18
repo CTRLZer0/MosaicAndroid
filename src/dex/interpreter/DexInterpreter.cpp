@@ -205,7 +205,7 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = pc + 3;
                 break;
             }
-            case 0x04: {
+            case 0x04: {  // move-wide (12x)
                 const uint32_t dst = (first >> 8u) & 0x0fu;
                 const uint32_t src = (first >> 12u) & 0x0fu;
                 if (!validWideRegister(frame, dst) || !validWideRegister(frame, src)) {
@@ -214,6 +214,36 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 const uint64_t value = readWide(frame, src);
                 writeWide(frame, dst, value);
                 frame.dexPc = pc + 1;
+                break;
+            }
+            case 0x05: {  // move-wide/from16 (22x)
+                if (!validCodeRange(code, pc, 2)) {
+                    return invalidInstruction(out, pc, opcode, "truncated DEX move-wide/from16");
+                }
+                const uint32_t dst = first >> 8u;
+                const uint32_t src = code.instructions[pc + 1];
+                if (!validWideRegister(frame, dst) || !validWideRegister(frame, src)) {
+                    return invalidInstruction(out, pc, opcode,
+                                              "DEX move-wide/from16 register pair exceeds frame");
+                }
+                const uint64_t value = readWide(frame, src);
+                writeWide(frame, dst, value);
+                frame.dexPc = pc + 2;
+                break;
+            }
+            case 0x06: {  // move-wide/16 (32x)
+                if (!validCodeRange(code, pc, 3) || (first >> 8u) != 0) {
+                    return invalidInstruction(out, pc, opcode, "malformed DEX move-wide/16");
+                }
+                const uint32_t dst = code.instructions[pc + 1];
+                const uint32_t src = code.instructions[pc + 2];
+                if (!validWideRegister(frame, dst) || !validWideRegister(frame, src)) {
+                    return invalidInstruction(out, pc, opcode,
+                                              "DEX move-wide/16 register pair exceeds frame");
+                }
+                const uint64_t value = readWide(frame, src);
+                writeWide(frame, dst, value);
+                frame.dexPc = pc + 3;
                 break;
             }
             case 0x0a:
@@ -494,12 +524,17 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                                                 frame.registers[objectReg], assignable, out);
                 if (!status) return status;
                 if (!assignable) {
+                    std::string detail;
+                    if (delegate != nullptr &&
+                        delegate->describeTypeCheck(code.instructions[pc + 1],
+                                                    frame.registers[objectReg], detail))
+                        detail.insert(0, ": ");
                     markRuntimeError(out, pc, opcode);
                     return core::Status::error(
                         core::StatusCode::InvalidArgument,
                         "DEX check-cast at code-unit pc " + std::to_string(pc) +
                             " rejected object handle " + std::to_string(frame.registers[objectReg]) +
-                            " for type_idx " + std::to_string(code.instructions[pc + 1]));
+                            " for type_idx " + std::to_string(code.instructions[pc + 1]) + detail);
                 }
                 frame.dexPc = pc + 2;
                 break;

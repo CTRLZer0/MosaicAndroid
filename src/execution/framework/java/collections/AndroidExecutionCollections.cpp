@@ -7,10 +7,141 @@
 namespace mosaic::android {
 using namespace execution_detail;
 
+core::Status AndroidExecutionContext::invokeComparatorCompare(AndroidObjectHandle comparator,
+                                                             AndroidObjectHandle lhs,
+                                                             AndroidObjectHandle rhs,
+                                                             int32_t& out) {
+    const LoadedDex* dex = nullptr;
+    DexMethodDefinition method;
+    std::string frameworkClass;
+    auto status = resolveVirtualTarget(comparator, "compare",
+                                       "(Ljava/lang/Object;Ljava/lang/Object;)I", dex, method,
+                                       frameworkClass);
+    if (!status) return status;
+    DexResult comparison;
+    if (dex != nullptr) {
+        const DexRegister words[] = {comparator, lhs, rhs};
+        status = executeDefinedMethodInternal(*dex, method, words, 0, comparison);
+    } else {
+        DexMethodReference proxy;
+        proxy.classDescriptor = frameworkClass;
+        proxy.name = "compare";
+        proxy.prototypeDescriptor = "(Ljava/lang/Object;Ljava/lang/Object;)I";
+        const DexRegister words[] = {comparator, lhs, rhs};
+        const DexInvokeRequest proxyRequest{DexInvokeKind::Virtual, 0, 0, words};
+        status = dispatchFramework(proxy, proxyRequest, comparison);
+    }
+    if (!status) return status;
+    if (comparison.kind != DexValueKind::Int32)
+        return invalid("java.util.Comparator.compare returned a non-int value");
+    out = static_cast<int32_t>(comparison.bits);
+    return core::Status::ok();
+}
+
+core::Status AndroidExecutionContext::invokeNaturalCompare(AndroidObjectHandle lhs,
+                                                           AndroidObjectHandle rhs,
+                                                           int32_t& out) {
+    const LoadedDex* dex = nullptr;
+    DexMethodDefinition method;
+    std::string frameworkClass;
+    auto status = resolveVirtualTarget(lhs, "compareTo", "(Ljava/lang/Object;)I", dex, method,
+                                       frameworkClass);
+    if (!status) return status;
+    DexResult comparison;
+    if (dex != nullptr) {
+        const DexRegister words[] = {lhs, rhs};
+        status = executeDefinedMethodInternal(*dex, method, words, 0, comparison);
+    } else {
+        DexMethodReference proxy;
+        proxy.classDescriptor = frameworkClass;
+        proxy.name = "compareTo";
+        proxy.prototypeDescriptor = "(Ljava/lang/Object;)I";
+        const DexRegister words[] = {lhs, rhs};
+        const DexInvokeRequest proxyRequest{DexInvokeKind::Virtual, 0, 0, words};
+        status = dispatchFramework(proxy, proxyRequest, comparison);
+    }
+    if (!status) return status;
+    if (comparison.kind != DexValueKind::Int32)
+        return invalid("java.lang.Comparable.compareTo returned a non-int value");
+    out = static_cast<int32_t>(comparison.bits);
+    return core::Status::ok();
+}
+
 core::Status AndroidExecutionContext::dispatchJavaCollectionSemantics(
-    const DexMethodReference& reference, const DexInvokeRequest& request,
+    const DexMethodReference& declared, const DexInvokeRequest& request,
     DexResult& result, bool& handled) {
     handled = false;
+    // Collection calls dispatch virtually: the reference may name an abstract library type
+    // (java.util.AbstractCollection.addAll) while the receiver is the concrete collection
+    // that owns the state. Key the semantics on the receiver whenever it is a collection
+    // Mosaic models, so inherited implementations resolve the way they do on ART. Static
+    // entry points such as Collections.synchronizedMap carry no receiver, so their first
+    // argument must not be mistaken for one.
+    DexMethodReference effective = declared;
+    if (request.kind != DexInvokeKind::Static && !request.argumentWords.empty()) {
+        const auto* receiver = object(request.argumentWords[0]);
+        if (receiver != nullptr &&
+            isJavaCollectionSemanticDescriptor(receiver->classDescriptor) &&
+            !isJavaCollectionSemanticDescriptor(declared.classDescriptor))
+            effective.classDescriptor = receiver->classDescriptor;
+    }
+    const DexMethodReference& reference = effective;
+    // Ordering goes through the shared comparator helpers so java.util.Comparator and
+    // java.lang.Comparable implementations behave identically for sort, TreeSet and TreeMap.
+    auto compareValues = [&](AndroidObjectHandle comparator, AndroidObjectHandle lhs,
+                             AndroidObjectHandle rhs, core::Status& failure) -> int32_t {
+        int32_t order = 0;
+        auto status = invokeComparatorCompare(comparator, lhs, rhs, order);
+        if (!status) {
+            failure = status;
+            return 0;
+        }
+        return order;
+    };
+    auto naturalOrder = [&](AndroidObjectHandle lhs, AndroidObjectHandle rhs,
+                            core::Status& failure) -> int32_t {
+        int32_t order = 0;
+        auto status = invokeNaturalCompare(lhs, rhs, order);
+        if (!status) {
+            failure = status;
+            return 0;
+        }
+        return order;
+    };
+    auto sortList = [&](AndroidObjectHandle listHandle, AndroidObjectHandle comparator,
+                        bool natural, std::string_view callerDescription) -> core::Status {
+        auto* list = mutableObject(listHandle);
+        if (list == nullptr) return invalid("java.util sort receiver is invalid");
+        core::Status failure;
+        // Java's List.sort/Collections.sort are stable (TimSort), so preserve element order
+        // for equal elements instead of using the median-of-three quicksort of std::sort.
+        std::stable_sort(list->objectList.begin(), list->objectList.end(),
+                         [&](AndroidObjectHandle lhs, AndroidObjectHandle rhs) {
+                             if (failure.code != core::StatusCode::Ok) return false;
+                             const int32_t order = natural
+                                 ? naturalOrder(lhs, rhs, failure)
+                                 : compareValues(comparator, lhs, rhs, failure);
+                             if (failure.code != core::StatusCode::Ok) return false;
+                             return order < 0;
+                         });
+        if (failure.code == core::StatusCode::Ok) return core::Status::ok();
+        // A comparator failure aborts the sort; the guest observes the exception it raised
+        // rather than a partially ordered collection reported as success. Name the
+        // comparator class, because the failing frame usually sits inside guest DEX.
+        std::string detail(callerDescription);
+        if (natural) {
+            detail += " could not order the elements";
+        } else {
+            const auto* comparatorInfo = object(comparator);
+            detail += " comparator ";
+            detail += comparatorInfo == nullptr
+                          ? "<invalid>"
+                          : binaryClassName(comparatorInfo->classDescriptor);
+        }
+        detail += " failed: ";
+        detail += failure.message.empty() ? "(no message)" : failure.message;
+        return core::Status::error(failure.code, std::move(detail));
+    };
     auto status = dispatchJavaSetSemantics(reference, request, result, handled);
     if (!status || handled) return status;
     status = dispatchJavaDequeSemantics(reference, request, result, handled);
@@ -18,11 +149,35 @@ core::Status AndroidExecutionContext::dispatchJavaCollectionSemantics(
     status = dispatchJavaIteratorSemantics(reference, request, result, handled);
     if (!status || handled) return status;
     if (!(reference.classDescriptor == "Ljava/util/Collections;" ||
+          reference.classDescriptor == "Ljava/util/Arrays;" ||
           isJavaMapDescriptor(reference.classDescriptor) ||
           isJavaListDescriptor(reference.classDescriptor) ||
           reference.classDescriptor == "Ljava/util/Map$Entry;"))
         return core::Status::ok();
     handled = true;
+
+    if (reference.classDescriptor == "Ljava/util/Arrays;" &&
+        reference.name == "asList" &&
+        reference.prototypeDescriptor == "([Ljava/lang/Object;)Ljava/util/List;" &&
+        request.argumentWords.size() == 1) {
+        const auto* array = object(request.argumentWords[0]);
+        if (array == nullptr || array->kind != AndroidObjectKind::ObjectArray)
+            return invalid("Arrays.asList requires an Object[]");
+        AndroidObjectHandle listHandle = 0;
+        auto status = allocateObject("Ljava/util/Arrays$ArrayList;", listHandle);
+        if (!status) return status;
+        auto* list = mutableObject(listHandle);
+        if (list == nullptr) return invalid("Arrays.asList allocation lost state");
+        list->relatedHandle = request.argumentWords[0];
+        list->objectList.reserve(array->arrayElements.size());
+        for (const auto& element : array->arrayElements) {
+            if (element.kind != DexValueKind::ObjectReference)
+                return invalid("Arrays.asList Object[] contains a non-object slot");
+            list->objectList.push_back(static_cast<AndroidObjectHandle>(element.bits));
+        }
+        result = {DexValueKind::ObjectReference, listHandle};
+        return core::Status::ok();
+    }
 
     if (reference.classDescriptor == "Ljava/util/Collections;" && request.argumentWords.empty()) {
         const char* descriptor = nullptr;
@@ -93,6 +248,33 @@ core::Status AndroidExecutionContext::dispatchJavaCollectionSemantics(
         proxy->relatedHandle = request.argumentWords[0];
         result.kind = DexValueKind::ObjectReference;
         result.bits = wrapper;
+        return core::Status::ok();
+    }
+
+    if (reference.classDescriptor == "Ljava/util/Collections;" &&
+        reference.name == "sort" && reference.prototypeDescriptor == "(Ljava/util/List;)V" &&
+        request.argumentWords.size() == 1) {
+        const auto* source = object(request.argumentWords[0]);
+        if (source == nullptr || !isJavaListDescriptor(source->classDescriptor))
+            return invalid("Collections.sort requires a List");
+        auto status = sortList(request.argumentWords[0], 0, true, "Collections.sort");
+        if (!status) return status;
+        result.kind = DexValueKind::Void;
+        return core::Status::ok();
+    }
+    if (reference.classDescriptor == "Ljava/util/Collections;" &&
+        reference.name == "sort" &&
+        reference.prototypeDescriptor == "(Ljava/util/List;Ljava/util/Comparator;)V" &&
+        request.argumentWords.size() == 2) {
+        const auto* source = object(request.argumentWords[0]);
+        const auto* comparator = object(request.argumentWords[1]);
+        if (source == nullptr || !isJavaListDescriptor(source->classDescriptor))
+            return invalid("Collections.sort requires a List");
+        if (comparator == nullptr) return invalid("Collections.sort requires a Comparator");
+        auto status = sortList(request.argumentWords[0], request.argumentWords[1], false,
+                               "Collections.sort");
+        if (!status) return status;
+        result.kind = DexValueKind::Void;
         return core::Status::ok();
     }
 
@@ -277,6 +459,19 @@ core::Status AndroidExecutionContext::dispatchJavaCollectionSemantics(
     if (isJavaListDescriptor(reference.classDescriptor) && !request.argumentWords.empty()) {
         auto* list = mutableObject(request.argumentWords[0]);
         if (list == nullptr) return invalid("java.util.List receiver is invalid");
+        const bool arraysBacked = list->classDescriptor == "Ljava/util/Arrays$ArrayList;";
+        if (arraysBacked) {
+            const auto* backing = object(list->relatedHandle);
+            if (backing == nullptr || backing->kind != AndroidObjectKind::ObjectArray)
+                return invalid("Arrays.asList wrapper lost backing Object[]");
+            list->objectList.clear();
+            list->objectList.reserve(backing->arrayElements.size());
+            for (const auto& element : backing->arrayElements) {
+                if (element.kind != DexValueKind::ObjectReference)
+                    return invalid("Arrays.asList backing array contains a non-object slot");
+                list->objectList.push_back(static_cast<AndroidObjectHandle>(element.bits));
+            }
+        }
         const bool unmodifiable = list->classDescriptor == "Ljava/util/Collections$UnmodifiableList;";
         if (unmodifiable) {
             const auto* backing = object(list->relatedHandle);
@@ -286,14 +481,80 @@ core::Status AndroidExecutionContext::dispatchJavaCollectionSemantics(
         }
         auto viewStatus = refreshJavaMapView(*list);
         if (!viewStatus) return viewStatus;
+        if (reference.name == "sort" &&
+            reference.prototypeDescriptor == "(Ljava/util/Comparator;)V" &&
+            request.argumentWords.size() == 2) {
+            if (unmodifiable)
+                return unsupported("java.util.Collections.unmodifiableList rejects mutation");
+            // List.sort(null) sorts by natural ordering, exactly like Collections.sort(List).
+            const bool natural = request.argumentWords[1] == 0;
+            if (!natural && object(request.argumentWords[1]) == nullptr)
+                return invalid("List.sort requires a Comparator");
+            const AndroidObjectHandle listHandle = request.argumentWords[0];
+            auto sortStatus = sortList(listHandle, request.argumentWords[1], natural, "List.sort");
+            if (!sortStatus) return sortStatus;
+            if (arraysBacked) {
+                // Arrays.asList is a view over the caller's array, so the sorted order has to
+                // reach that array for the guest to observe it.
+                auto* backing = mutableObject(list->relatedHandle);
+                if (backing == nullptr) return invalid("Arrays.asList backing array became invalid");
+                if (backing->arrayElements.size() != list->objectList.size())
+                    return invalid("Arrays.asList backing array size changed during sorting");
+                for (size_t index = 0; index < list->objectList.size(); ++index)
+                    backing->arrayElements[index] = {DexValueKind::ObjectReference,
+                                                     list->objectList[index]};
+            }
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
         const bool mutator = reference.name == "add" || reference.name == "set" ||
                              reference.name == "remove" || reference.name == "clear" ||
                              reference.name == "addAll" || reference.name == "removeAll" ||
-                             reference.name == "retainAll";
+                             reference.name == "retainAll" || reference.name == "sort";
         if (unmodifiable && mutator)
             return unsupported("java.util.Collections.unmodifiableList rejects mutation");
+        if (arraysBacked && mutator && reference.name != "set")
+            return unsupported("java.util.Arrays.asList is fixed-size");
         auto validIndex = [&](uint32_t index) { return index < list->objectList.size(); };
         auto validAddIndex = [&](uint32_t index) { return index <= list->objectList.size(); };
+
+        if (reference.classDescriptor == "Ljava/util/Stack;") {
+            if (reference.name == "push" &&
+                reference.prototypeDescriptor == "(Ljava/lang/Object;)Ljava/lang/Object;" &&
+                request.argumentWords.size() == 2) {
+                list->objectList.push_back(request.argumentWords[1]);
+                result = {DexValueKind::ObjectReference, request.argumentWords[1]};
+                return core::Status::ok();
+            }
+            if ((reference.name == "pop" || reference.name == "peek") &&
+                reference.prototypeDescriptor == "()Ljava/lang/Object;" &&
+                request.argumentWords.size() == 1) {
+                if (list->objectList.empty())
+                    return invalid("java.util.Stack access would throw EmptyStackException");
+                const AndroidObjectHandle value = list->objectList.back();
+                if (reference.name == "pop") list->objectList.pop_back();
+                result = {DexValueKind::ObjectReference, value};
+                return core::Status::ok();
+            }
+            if (reference.name == "empty" && reference.prototypeDescriptor == "()Z" &&
+                request.argumentWords.size() == 1) {
+                result = {DexValueKind::Int32, list->objectList.empty() ? 1u : 0u};
+                return core::Status::ok();
+            }
+            if (reference.name == "search" &&
+                reference.prototypeDescriptor == "(Ljava/lang/Object;)I" &&
+                request.argumentWords.size() == 2) {
+                int32_t distance = -1;
+                for (size_t index = list->objectList.size(); index > 0; --index) {
+                    if (list->objectList[index - 1] == request.argumentWords[1]) {
+                        distance = static_cast<int32_t>(list->objectList.size() - index + 1u);
+                        break;
+                    }
+                }
+                result = {DexValueKind::Int32, static_cast<uint32_t>(distance)};
+                return core::Status::ok();
+            }
+        }
 
         if (reference.name == "add" &&
             reference.prototypeDescriptor == "(Ljava/lang/Object;)Z" &&
@@ -329,6 +590,13 @@ core::Status AndroidExecutionContext::dispatchJavaCollectionSemantics(
             if (!validIndex(index)) return invalid("java.util.List.set index is out of bounds");
             const AndroidObjectHandle previous = list->objectList[index];
             list->objectList[index] = request.argumentWords[2];
+            if (arraysBacked) {
+                auto* backing = mutableObject(list->relatedHandle);
+                if (backing == nullptr || backing->kind != AndroidObjectKind::ObjectArray ||
+                    index >= backing->arrayElements.size())
+                    return invalid("Arrays.asList backing Object[] became invalid");
+                backing->arrayElements[index] = {DexValueKind::ObjectReference, request.argumentWords[2]};
+            }
             result.kind = DexValueKind::ObjectReference;
             result.bits = previous;
             return core::Status::ok();

@@ -411,6 +411,40 @@ core::Status AndroidExecutionContext::readInstanceField(const LoadedDex& dex,
         out = found->second;
         return core::Status::ok();
     }
+
+    // DEX field references may name a subclass even when the field is declared by
+    // one of its superclasses (for example MarginLayoutParams.width, declared by
+    // LayoutParams). ART resolves that reference to the declaring field. Mirror
+    // that behavior over the host-neutral instance-field store.
+    const std::string suffix = "->" + reference.name + ":" + reference.typeDescriptor;
+    const DexResult* inherited = nullptr;
+    std::string inheritedOwner;
+    for (const auto& [candidateKey, candidateValue] : objectInfo->instanceFields) {
+        const auto arrow = candidateKey.find("->");
+        if (arrow == std::string::npos || candidateKey.substr(arrow) != suffix) continue;
+        const std::string candidateOwner = candidateKey.substr(0, arrow);
+        if (candidateOwner.empty() || candidateOwner.front() != 'L') continue;
+        bool compatible = false;
+        status = isDescriptorAssignableFrom(candidateOwner, reference.classDescriptor, compatible);
+        if (!status) return status;
+        if (!compatible) continue;
+        if (inherited == nullptr) {
+            inherited = &candidateValue;
+            inheritedOwner = candidateOwner;
+            continue;
+        }
+        bool candidateIsMoreDerived = false;
+        status = isDescriptorAssignableFrom(inheritedOwner, candidateOwner, candidateIsMoreDerived);
+        if (!status) return status;
+        if (candidateIsMoreDerived) {
+            inherited = &candidateValue;
+            inheritedOwner = candidateOwner;
+        }
+    }
+    if (inherited != nullptr) {
+        out = *inherited;
+        return core::Status::ok();
+    }
     out = {valueKindForField(reference.typeDescriptor), 0};
     return core::Status::ok();
 }
@@ -428,7 +462,39 @@ core::Status AndroidExecutionContext::writeInstanceField(const LoadedDex& dex,
                        std::to_string(objectHandle) + " field=" + fieldIdentity(reference));
     }
     if (value.kind != valueKindForField(reference.typeDescriptor)) return invalid("Android instance field write value kind does not match field type");
-    objectInfo->instanceFields[fieldIdentity(reference)] = value;
+    const std::string key = fieldIdentity(reference);
+    if (objectInfo->instanceFields.contains(key)) {
+        objectInfo->instanceFields[key] = value;
+        return core::Status::ok();
+    }
+
+    const std::string suffix = "->" + reference.name + ":" + reference.typeDescriptor;
+    std::string inheritedKey;
+    std::string inheritedOwner;
+    for (const auto& [candidateKey, candidateValue] : objectInfo->instanceFields) {
+        (void)candidateValue;
+        const auto arrow = candidateKey.find("->");
+        if (arrow == std::string::npos || candidateKey.substr(arrow) != suffix) continue;
+        const std::string candidateOwner = candidateKey.substr(0, arrow);
+        if (candidateOwner.empty() || candidateOwner.front() != 'L') continue;
+        bool compatible = false;
+        status = isDescriptorAssignableFrom(candidateOwner, reference.classDescriptor, compatible);
+        if (!status) return status;
+        if (!compatible) continue;
+        if (inheritedKey.empty()) {
+            inheritedKey = candidateKey;
+            inheritedOwner = candidateOwner;
+            continue;
+        }
+        bool candidateIsMoreDerived = false;
+        status = isDescriptorAssignableFrom(inheritedOwner, candidateOwner, candidateIsMoreDerived);
+        if (!status) return status;
+        if (candidateIsMoreDerived) {
+            inheritedKey = candidateKey;
+            inheritedOwner = candidateOwner;
+        }
+    }
+    objectInfo->instanceFields[inheritedKey.empty() ? key : inheritedKey] = value;
     return core::Status::ok();
 }
 

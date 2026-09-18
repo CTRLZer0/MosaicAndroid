@@ -420,6 +420,15 @@ core::Status AndroidRuntimeSession::launch() {
 
     if (launcher_.state() == AndroidActivityWindowState::Created ||
         launcher_.state() == AndroidActivityWindowState::Stopped) {
+        const bool restarting = launcher_.state() == AndroidActivityWindowState::Stopped;
+        if (execution_ != nullptr && launcherActivityHandle_ != 0) {
+            if (restarting) {
+                status = execution_->executeActivityLifecycleCallback(launcherActivityHandle_, "onRestart");
+                if (!status) return status;
+            }
+            status = execution_->executeActivityLifecycleCallback(launcherActivityHandle_, "onStart");
+            if (!status) return status;
+        }
         status = launcher_.start();
         synchronizeStateFromLauncher();
         if (!status) return status;
@@ -427,6 +436,10 @@ core::Status AndroidRuntimeSession::launch() {
 
     if (launcher_.state() == AndroidActivityWindowState::Started ||
         launcher_.state() == AndroidActivityWindowState::Paused) {
+        if (execution_ != nullptr && launcherActivityHandle_ != 0) {
+            status = execution_->executeActivityLifecycleCallback(launcherActivityHandle_, "onResume");
+            if (!status) return status;
+        }
         status = launcher_.resume();
         synchronizeStateFromLauncher();
         return status;
@@ -441,6 +454,10 @@ core::Status AndroidRuntimeSession::launch() {
 core::Status AndroidRuntimeSession::pause() {
     if (!launcherCreated_ || launcher_.state() != AndroidActivityWindowState::Resumed) {
         return invalid("Android runtime pause requires a resumed launcher");
+    }
+    if (execution_ != nullptr && launcherActivityHandle_ != 0) {
+        auto status = execution_->executeActivityLifecycleCallback(launcherActivityHandle_, "onPause");
+        if (!status) return status;
     }
     auto status = launcher_.pause();
     synchronizeStateFromLauncher();
@@ -458,6 +475,10 @@ core::Status AndroidRuntimeSession::resume() {
         launcher_.state() != AndroidActivityWindowState::Paused) {
         return invalid("Android runtime resume is invalid for launcher state");
     }
+    if (execution_ != nullptr && launcherActivityHandle_ != 0) {
+        auto status = execution_->executeActivityLifecycleCallback(launcherActivityHandle_, "onResume");
+        if (!status) return status;
+    }
     auto status = launcher_.resume();
     synchronizeStateFromLauncher();
     return status;
@@ -470,6 +491,10 @@ core::Status AndroidRuntimeSession::stop() {
     }
 
     if (launcher_.state() == AndroidActivityWindowState::Resumed) {
+        if (execution_ != nullptr && launcherActivityHandle_ != 0) {
+            auto status = execution_->executeActivityLifecycleCallback(launcherActivityHandle_, "onPause");
+            if (!status) return status;
+        }
         auto status = launcher_.pause();
         synchronizeStateFromLauncher();
         if (!status) return status;
@@ -477,6 +502,10 @@ core::Status AndroidRuntimeSession::stop() {
 
     if (launcher_.state() == AndroidActivityWindowState::Started ||
         launcher_.state() == AndroidActivityWindowState::Paused) {
+        if (execution_ != nullptr && launcherActivityHandle_ != 0) {
+            auto status = execution_->executeActivityLifecycleCallback(launcherActivityHandle_, "onStop");
+            if (!status) return status;
+        }
         auto status = launcher_.stop();
         synchronizeStateFromLauncher();
         return status;
@@ -591,6 +620,11 @@ core::Status AndroidRuntimeSession::terminate() {
 
     auto status = stop();
     if (!status) return status;
+
+    if (execution_ != nullptr && launcherActivityHandle_ != 0) {
+        status = execution_->executeActivityLifecycleCallback(launcherActivityHandle_, "onDestroy");
+        if (!status) return status;
+    }
 
     status = launcher_.destroy();
     synchronizeStateFromLauncher();

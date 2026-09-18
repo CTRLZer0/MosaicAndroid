@@ -1,5 +1,6 @@
 #include <mosaicandroid/resources/AndroidResourceTable.h>
 #include "AndroidExecutionResourceValue.h"
+#include "AndroidFrameworkResourceDefaults.generated.h"
 #include "../core/AndroidExecutionInternal.h"
 
 #include <bit>
@@ -28,6 +29,15 @@ core::Status AndroidExecutionContext::dispatchAndroidResourceSemantics(
         if (!status || typedArrayHandled) { handled = typedArrayHandled; return status; }
     }
 
+    auto resolveValue = [&](uint32_t resourceID, AndroidResourceValue& value) -> core::Status {
+        if (generated_framework_resources::resolve(resourceID, value))
+            return core::Status::ok();
+        if (resourceTable_ == nullptr)
+            return core::Status::error(core::StatusCode::NotFound,
+                                       "Android resource lookup has no matching framework default or app table");
+        return resourceTable_->resolveValue(resourceID, value);
+    };
+
     auto initializeProfileConfiguration = [&](AndroidObjectInfo& configuration) {
         configuration.instanceFields[configurationField("fontScale", "F")] =
             {DexValueKind::Int32, std::bit_cast<uint32_t>(config_.profile.fontScale)};
@@ -54,15 +64,26 @@ core::Status AndroidExecutionContext::dispatchAndroidResourceSemantics(
         reference.name == "getInteger" && reference.prototypeDescriptor == "(I)I" &&
         request.argumentWords.size() == 2) {
         handled = true;
-        if (resourceTable_ == nullptr)
-            return core::Status::error(core::StatusCode::NotFound,
-                                       "Resources.getInteger has no resources.arsc table");
         AndroidResourceValue value;
-        auto status = resourceTable_->resolveValue(request.argumentWords[1], value);
+        auto status = resolveValue(request.argumentWords[1], value);
         if (!status) return status;
         if (value.dataType < kTypeFirstInt || value.dataType > kTypeLastInt)
             return invalid("Resources.getInteger resource is not an integer TypedValue");
         result = {DexValueKind::Int32, value.data};
+        return core::Status::ok();
+    }
+
+    if (reference.classDescriptor == "Landroid/content/res/Resources;" &&
+        reference.name == "getBoolean" && reference.prototypeDescriptor == "(I)Z" &&
+        request.argumentWords.size() == 2) {
+        handled = true;
+        AndroidResourceValue value;
+        auto status = resolveValue(request.argumentWords[1], value);
+        if (!status) return status;
+        if (value.dataType != 0x12u &&
+            (value.dataType < kTypeFirstInt || value.dataType > kTypeLastInt))
+            return invalid("Resources.getBoolean resource is not an integer/boolean TypedValue");
+        result = {DexValueKind::Int32, value.data != 0 ? 1u : 0u};
         return core::Status::ok();
     }
 
@@ -260,11 +281,8 @@ core::Status AndroidExecutionContext::dispatchAndroidResourceSemantics(
                                                  context->classDescriptor, isContext);
         if (!status) return status;
         if (!isContext) return core::Status::ok();
-        if (resourceTable_ == nullptr)
-            return core::Status::error(core::StatusCode::NotFound,
-                                       "Context.getColor has no resources.arsc table");
         AndroidResourceValue value;
-        status = resourceTable_->resolveValue(request.argumentWords[1], value);
+        status = resolveValue(request.argumentWords[1], value);
         if (!status) return status;
         if (value.dataType < kTypeIntColorArgb8 || value.dataType > kTypeIntColorRgb4)
             return unsupported("Context.getColor requires a complex color resource not implemented yet");
@@ -389,11 +407,8 @@ core::Status AndroidExecutionContext::dispatchAndroidResourceSemantics(
          reference.name == "getDimensionPixelOffset") &&
         reference.prototypeDescriptor == "(I)I" && request.argumentWords.size() == 2) {
         handled = true;
-        if (resourceTable_ == nullptr)
-            return core::Status::error(core::StatusCode::NotFound,
-                                       "Resources dimension lookup has no resource table");
         AndroidResourceValue value;
-        auto status = resourceTable_->resolveValue(request.argumentWords[1], value);
+        auto status = resolveValue(request.argumentWords[1], value);
         if (!status) return status;
         if (value.dataType != kTypeDimension)
             return invalid("Resources dimension accessor requires TYPE_DIMENSION");
@@ -406,11 +421,8 @@ core::Status AndroidExecutionContext::dispatchAndroidResourceSemantics(
     if (reference.name == "getDimension" &&
         reference.prototypeDescriptor == "(I)F" && request.argumentWords.size() == 2) {
         handled = true;
-        if (resourceTable_ == nullptr)
-            return core::Status::error(core::StatusCode::NotFound,
-                                       "Resources.getDimension has no resource table");
         AndroidResourceValue value;
-        auto status = resourceTable_->resolveValue(request.argumentWords[1], value);
+        auto status = resolveValue(request.argumentWords[1], value);
         if (!status) return status;
         if (value.dataType != kTypeDimension)
             return invalid("Resources.getDimension requires TYPE_DIMENSION");
@@ -520,11 +532,8 @@ core::Status AndroidExecutionContext::dispatchAndroidResourceSemantics(
     if (reference.name == "getColor" && reference.prototypeDescriptor == "(I)I" &&
         request.argumentWords.size() == 2) {
         handled = true;
-        if (resourceTable_ == nullptr)
-            return core::Status::error(core::StatusCode::NotFound,
-                                       "Resources.getColor has no resources.arsc table");
         AndroidResourceValue value;
-        auto status = resourceTable_->resolveValue(request.argumentWords[1], value);
+        auto status = resolveValue(request.argumentWords[1], value);
         if (!status) return status;
         if (value.dataType < kTypeIntColorArgb8 || value.dataType > kTypeIntColorRgb4)
             return unsupported("Resources.getColor requires a complex color resource not implemented yet");

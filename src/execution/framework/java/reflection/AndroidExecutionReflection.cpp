@@ -352,6 +352,74 @@ core::Status AndroidExecutionContext::dispatchJavaReflectionSemantics(
         return core::Status::ok();
     }
 
+    if (reference.classDescriptor == "Ljava/lang/Class;" &&
+        (reference.name == "getConstructor" || reference.name == "getDeclaredConstructor") &&
+        reference.prototypeDescriptor ==
+            "([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;" &&
+        request.argumentWords.size() == 2) {
+        const auto* klass = object(request.argumentWords[0]);
+        const auto* params = request.argumentWords[1] == 0 ? nullptr : object(request.argumentWords[1]);
+        if (klass == nullptr || klass->kind != AndroidObjectKind::Class)
+            return invalid("Class constructor lookup receiver is not java.lang.Class");
+        std::vector<std::string> wanted;
+        if (request.argumentWords[1] != 0) {
+            if (params == nullptr || params->kind != AndroidObjectKind::ObjectArray ||
+                params->arrayDescriptor != "[Ljava/lang/Class;")
+                return invalid("Class constructor lookup parameterTypes is not Class[]");
+            wanted.reserve(params->arrayElements.size());
+            for (const auto& slot : params->arrayElements) {
+                if (slot.kind != DexValueKind::ObjectReference || slot.bits == 0)
+                    return invalid("Class constructor lookup parameter is null");
+                const auto* parameterClass = object(static_cast<AndroidObjectHandle>(slot.bits));
+                if (parameterClass == nullptr || parameterClass->kind != AndroidObjectKind::Class)
+                    return invalid("Class constructor lookup parameter is not Class");
+                wanted.push_back(parameterClass->stringValue);
+            }
+        }
+
+        std::string prototype;
+        uint32_t accessFlags = 0;
+        uint64_t methodIndex = UINT64_MAX;
+        const LoadedDex* owner = nullptr;
+        DexClassDefinition definition;
+        auto status = findAppClass(klass->stringValue, owner, definition);
+        if (status) {
+            std::vector<DexMethodDefinition> methods;
+            status = enumerateDexDefinedMethods(owner->bytes, klass->stringValue, methods);
+            if (!status) return status;
+            const bool requirePublic = reference.name == "getConstructor";
+            for (const auto& method : methods) {
+                if (method.name != "<init>" || (requirePublic && (method.accessFlags & 0x0001u) == 0))
+                    continue;
+                const auto parsed = parameterDescriptors(method.prototypeDescriptor);
+                if (!parsed || *parsed != wanted) continue;
+                prototype = method.prototypeDescriptor;
+                accessFlags = method.accessFlags;
+                methodIndex = method.methodIndex;
+                break;
+            }
+        } else if (status.code != core::StatusCode::NotFound) {
+            return status;
+        }
+        if (prototype.empty())
+            return unsupported("Class constructor lookup could not resolve requested constructor");
+
+        AndroidObjectHandle reflected = 0;
+        status = allocateObject("Ljava/lang/reflect/Constructor;", reflected);
+        if (!status) return status;
+        auto* constructorInfo = mutableObject(reflected);
+        if (constructorInfo == nullptr) return invalid("reflect.Constructor allocation lost state");
+        constructorInfo->kind = AndroidObjectKind::ReflectMethod;
+        constructorInfo->stringValue = "<init>";
+        constructorInfo->textValue = prototype;
+        constructorInfo->intValue = static_cast<int32_t>(accessFlags);
+        constructorInfo->longValue = methodIndex;
+        constructorInfo->relatedHandle = request.argumentWords[0];
+        result = {DexValueKind::ObjectReference, reflected};
+        handled = true;
+        return core::Status::ok();
+    }
+
     if (reference.classDescriptor == "Ljava/lang/reflect/Field;" &&
         !request.argumentWords.empty()) {
         auto* reflected = mutableObject(request.argumentWords[0]);
@@ -498,6 +566,7 @@ core::Status AndroidExecutionContext::dispatchJavaReflectionSemantics(
     }
 
     if ((reference.classDescriptor == "Ljava/lang/reflect/Method;" ||
+         reference.classDescriptor == "Ljava/lang/reflect/Constructor;" ||
          reference.classDescriptor == "Ljava/lang/reflect/Field;" ||
          reference.classDescriptor == "Ljava/lang/reflect/AccessibleObject;") &&
         !request.argumentWords.empty()) {
@@ -523,6 +592,80 @@ core::Status AndroidExecutionContext::dispatchJavaReflectionSemantics(
             return core::Status::ok();
         }
         if (reflected->kind != AndroidObjectKind::ReflectMethod) return core::Status::ok();
+        if (reference.classDescriptor == "Ljava/lang/reflect/Constructor;" &&
+            reference.name == "newInstance" &&
+            reference.prototypeDescriptor == "([Ljava/lang/Object;)Ljava/lang/Object;" &&
+            request.argumentWords.size() == 2) {
+            const auto* declaring = object(reflected->relatedHandle);
+            const auto* args = request.argumentWords[1] == 0 ? nullptr : object(request.argumentWords[1]);
+            if (declaring == nullptr || declaring->kind != AndroidObjectKind::Class)
+                return invalid("Constructor.newInstance declaring Class is invalid");
+            if (request.argumentWords[1] != 0 &&
+                (args == nullptr || args->kind != AndroidObjectKind::ObjectArray ||
+                 args->arrayDescriptor != "[Ljava/lang/Object;"))
+                return invalid("Constructor.newInstance args is not Object[]");
+            const auto params = parameterDescriptors(reflected->textValue);
+            if (!params) return invalid("Constructor.newInstance prototype is malformed");
+            const size_t argumentCount = args == nullptr ? 0u : args->arrayElements.size();
+            if (argumentCount != params->size())
+                return invalid("Constructor.newInstance argument count mismatch");
+
+            AndroidObjectHandle instance = 0;
+            auto status = ensureClassInitialized(declaring->stringValue);
+            if (!status) return status;
+            status = allocateObject(declaring->stringValue, instance);
+            if (!status) return status;
+            std::vector<DexRegister> words;
+            words.reserve(1u + params->size() * 2u);
+            words.push_back(instance);
+            for (size_t i = 0; i < params->size(); ++i) {
+                const auto& parameter = (*params)[i];
+                const auto slot = args->arrayElements[i];
+                if (!parameter.empty() && (parameter.front() == 'L' || parameter.front() == '[')) {
+                    if (slot.kind != DexValueKind::ObjectReference)
+                        return invalid("Constructor.newInstance object argument has non-object value");
+                    words.push_back(static_cast<DexRegister>(slot.bits));
+                    continue;
+                }
+                if (slot.kind != DexValueKind::ObjectReference || slot.bits == 0)
+                    return invalid("Constructor.newInstance primitive argument is null");
+                const auto* boxed = object(static_cast<AndroidObjectHandle>(slot.bits));
+                if (boxed == nullptr)
+                    return invalid("Constructor.newInstance boxed primitive handle is invalid");
+                switch (parameter.empty() ? '\0' : parameter.front()) {
+                case 'Z':
+                    words.push_back(boxed->kind == AndroidObjectKind::Boolean
+                        ? (boxed->intValue != 0 ? 1u : 0u)
+                        : static_cast<DexRegister>(boxed->intValue));
+                    break;
+                case 'B': case 'S': case 'C': case 'I': case 'F':
+                    words.push_back(static_cast<DexRegister>(boxed->intValue));
+                    break;
+                case 'J': case 'D': {
+                    const uint64_t wide = boxed->longValue;
+                    words.push_back(static_cast<DexRegister>(wide));
+                    words.push_back(static_cast<DexRegister>(wide >> 32u));
+                    break;
+                }
+                default:
+                    return unsupported("Constructor.newInstance primitive parameter is unsupported");
+                }
+            }
+
+            const LoadedDex* owner = nullptr;
+            DexMethodDefinition constructor;
+            status = findAppMethod(declaring->stringValue, "<init>", reflected->textValue,
+                                   owner, constructor);
+            if (!status) return status;
+            DexResult constructorResult;
+            status = executeDefinedMethodInternal(*owner, constructor, words, 0, constructorResult);
+            if (!status) return status;
+            if (constructorResult.kind != DexValueKind::Void)
+                return invalid("Constructor.newInstance constructor returned non-void");
+            result = {DexValueKind::ObjectReference, instance};
+            handled = true;
+            return core::Status::ok();
+        }
         if (reference.name == "invoke" &&
             reference.prototypeDescriptor ==
                 "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;" &&

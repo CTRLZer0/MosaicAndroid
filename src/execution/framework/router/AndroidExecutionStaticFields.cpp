@@ -15,6 +15,8 @@ core::Status AndroidExecutionContext::readFrameworkStaticField(
     if (!status || handled) return status;
     status = readAndroidBuildStaticField(reference, out, handled);
     if (!status || handled) return status;
+    status = readAndroidOsStaticField(reference, out, handled);
+    if (!status || handled) return status;
     status = readAndroidGraphicsStaticField(reference, out, handled);
     if (!status || handled) return status;
     status = readAndroidUriStaticField(reference, out, handled);

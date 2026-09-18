@@ -46,6 +46,10 @@ public:
                                  AndroidResourceValue& out,
                                  uint32_t maximumDepth = 32) const;
     core::Status resolveString(uint32_t resourceID, std::string& out) const;
+    /// Resolves an already-decoded TYPE_STRING value from resources.arsc.
+    /// This avoids forcing TypedArray/style consumers to treat string-pool
+    /// indices as resource identifiers.
+    core::Status resolveStringValue(const AndroidResourceValue& value, std::string& out) const;
     core::Status resolveFilePath(uint32_t resourceID, std::string& out) const;
 
     size_t entryCount() const noexcept { return entries_.size(); }

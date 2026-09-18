@@ -60,10 +60,16 @@ core::Status AndroidExecutionContext::measureView(AndroidObjectHandle handle,
                                                   uint32_t heightMeasureSpec) {
     const auto* view = object(handle);
     if (view == nullptr || !isViewKind(view->kind)) return invalid("measure target is not a View");
+    bool semanticRecycler = false;
+    auto status = isDescriptorAssignableFrom(
+        "Landroidx/recyclerview/widget/RecyclerView;", view->classDescriptor, semanticRecycler);
+    if (!status) return status;
+    if (semanticRecycler)
+        return baseMeasureView(handle, widthMeasureSpec, heightMeasureSpec);
     const LoadedDex* dex = nullptr;
     DexMethodDefinition method;
     std::string frameworkClass;
-    auto status = resolveVirtualTarget(handle, "onMeasure", "(II)V", dex, method, frameworkClass);
+    status = resolveVirtualTarget(handle, "onMeasure", "(II)V", dex, method, frameworkClass);
     if (status && dex != nullptr) {
         const DexRegister incoming[] = {handle, widthMeasureSpec, heightMeasureSpec};
         DexResult callback;
@@ -152,7 +158,7 @@ core::Status AndroidExecutionContext::baseMeasureView(AndroidObjectHandle handle
             desiredHeight += static_cast<uint32_t>(std::max(0, intField(*view, "android.view.View:minHeight")));
         }
     } else {
-        const int32_t orientation = intField(*view, "android.widget.LinearLayout:orientation", 1);
+        const int32_t orientation = intField(*view, "android.widget.LinearLayout:orientation", 0);
         uint32_t usedWidth = 0, usedHeight = 0, maxWidth = 0, maxHeight = 0;
         for (const auto childHandle : children) {
             const auto* child = object(childHandle);
@@ -190,10 +196,16 @@ core::Status AndroidExecutionContext::baseMeasureView(AndroidObjectHandle handle
         else { desiredWidth += maxWidth; desiredHeight += maxHeight; }
     }
 
+    // A view that fills its parent takes the available size only when it has no content-driven
+    // measurement of its own (View.getDefaultSize semantics). A ViewGroup measures from its
+    // children and then resolves against the spec, so a match_parent container under an AT_MOST
+    // (wrap_content) parent keeps its content height instead of inflating to the free space.
     if (lpWidth >= 0) desiredWidth = static_cast<uint32_t>(lpWidth);
-    else if (lpWidth == kMatchParent && specMode(widthMeasureSpec) != 0) desiredWidth = specSize(widthMeasureSpec);
+    else if (lpWidth == kMatchParent && !group && specMode(widthMeasureSpec) != 0)
+        desiredWidth = specSize(widthMeasureSpec);
     if (lpHeight >= 0) desiredHeight = static_cast<uint32_t>(lpHeight);
-    else if (lpHeight == kMatchParent && specMode(heightMeasureSpec) != 0) desiredHeight = specSize(heightMeasureSpec);
+    else if (lpHeight == kMatchParent && !group && specMode(heightMeasureSpec) != 0)
+        desiredHeight = specSize(heightMeasureSpec);
 
     view = mutableObject(handle);
     if (view == nullptr) return invalid("View vanished while storing measured dimensions");
@@ -219,23 +231,32 @@ core::Status AndroidExecutionContext::layoutView(AndroidObjectHandle handle, int
     view->instanceFields["android.view.View:laidOut"] = {DexValueKind::Int32, 1u};
     view->instanceFields["android.view.View:layoutRequested"] = {DexValueKind::Int32, 0u};
 
-    const LoadedDex* dex = nullptr;
-    DexMethodDefinition method;
-    std::string frameworkClass;
-    auto status = resolveVirtualTarget(handle, "onLayout", "(ZIIII)V", dex, method, frameworkClass);
-    if (status && dex != nullptr) {
-        const DexRegister incoming[] = {handle, changed ? 1u : 0u,
-            static_cast<uint32_t>(left), static_cast<uint32_t>(top),
-            static_cast<uint32_t>(right), static_cast<uint32_t>(bottom)};
-        DexResult callback;
-        status = executeDefinedMethodInternal(*dex, method, incoming, 0, callback);
-        if (!status) return status;
-        if (callback.kind != DexValueKind::Void) return invalid("View.onLayout returned non-void");
-    } else if (!status && status.code != core::StatusCode::NotFound) {
-        return status;
-    } else {
+    bool semanticRecycler = false;
+    auto status = isDescriptorAssignableFrom(
+        "Landroidx/recyclerview/widget/RecyclerView;", view->classDescriptor, semanticRecycler);
+    if (!status) return status;
+    if (semanticRecycler) {
         status = baseLayoutView(handle, changed, left, top, right, bottom);
         if (!status) return status;
+    } else {
+        const LoadedDex* dex = nullptr;
+        DexMethodDefinition method;
+        std::string frameworkClass;
+        status = resolveVirtualTarget(handle, "onLayout", "(ZIIII)V", dex, method, frameworkClass);
+        if (status && dex != nullptr) {
+            const DexRegister incoming[] = {handle, changed ? 1u : 0u,
+                static_cast<uint32_t>(left), static_cast<uint32_t>(top),
+                static_cast<uint32_t>(right), static_cast<uint32_t>(bottom)};
+            DexResult callback;
+            status = executeDefinedMethodInternal(*dex, method, incoming, 0, callback);
+            if (!status) return status;
+            if (callback.kind != DexValueKind::Void) return invalid("View.onLayout returned non-void");
+        } else if (!status && status.code != core::StatusCode::NotFound) {
+            return status;
+        } else {
+            status = baseLayoutView(handle, changed, left, top, right, bottom);
+            if (!status) return status;
+        }
     }
 
     if (changed) {
@@ -262,14 +283,21 @@ core::Status AndroidExecutionContext::baseLayoutView(AndroidObjectHandle handle,
                                                      int32_t, int32_t, int32_t, int32_t) {
     const auto* view = object(handle);
     if (view == nullptr || !isViewKind(view->kind)) return invalid("onLayout target is not a View");
-    bool group = false, linear = false;
+    bool group = false, linear = false, frame = false;
     auto status = isDescriptorAssignableFrom("Landroid/view/ViewGroup;", view->classDescriptor, group);
     if (!status || !group) return status;
     status = isDescriptorAssignableFrom("Landroid/widget/LinearLayout;", view->classDescriptor, linear);
     if (!status) return status;
-    const int32_t orientation = intField(*view, "android.widget.LinearLayout:orientation", 1);
+    status = isDescriptorAssignableFrom("Landroid/widget/FrameLayout;", view->classDescriptor, frame);
+    if (!status) return status;
+    const int32_t orientation = intField(*view, "android.widget.LinearLayout:orientation", 0);
     const int32_t padLeft = std::max(0, intField(*view, "android.view.View:paddingLeft"));
     const int32_t padTop = std::max(0, intField(*view, "android.view.View:paddingTop"));
+    const int32_t padRight = std::max(0, intField(*view, "android.view.View:paddingRight"));
+    const int32_t padBottom = std::max(0, intField(*view, "android.view.View:paddingBottom"));
+    const int32_t parentWidth = std::max(0, intField(*view, "android.view.View:measuredWidth"));
+    const int32_t parentHeight = std::max(0, intField(*view, "android.view.View:measuredHeight"));
+    const bool rtl = intField(*view, "android.view.View:layoutDirection", 0) == 1;
     const auto children = view->children;
     int32_t cursorX = padLeft, cursorY = padTop;
     for (const auto childHandle : children) {
@@ -281,9 +309,73 @@ core::Status AndroidExecutionContext::baseLayoutView(AndroidObjectHandle handle,
         const int32_t bm = std::max(0, layoutParam(*this, *child, "Landroid/view/ViewGroup$MarginLayoutParams;->bottomMargin:I", 0));
         const int32_t cw = std::max(0, intField(*child, "android.view.View:measuredWidth"));
         const int32_t ch = std::max(0, intField(*child, "android.view.View:measuredHeight"));
-        const int32_t childLeft = (linear && orientation == 0 ? cursorX : padLeft) + lm;
-        const int32_t childTop = (linear && orientation != 0 ? cursorY : padTop) + tm;
-        status = layoutView(childHandle, childLeft, childTop, childLeft + cw, childTop + ch);
+        int32_t childLeft = (linear && orientation == 0 ? cursorX : padLeft) + lm;
+        int32_t childTop = (linear && orientation != 0 ? cursorY : padTop) + tm;
+        int32_t childRight = childLeft + cw;
+        int32_t childBottom = childTop + ch;
+
+        if (frame && !linear) {
+            int32_t gravity = layoutParam(*this, *child,
+                "Landroid/widget/FrameLayout$LayoutParams;->gravity:I", -1);
+            if (gravity == -1) gravity = 0x00800033;  // TOP | START
+            int32_t effectiveLeft = lm;
+            int32_t effectiveRight = rm;
+            const int32_t startMargin = std::max(0, layoutParam(*this, *child,
+                "Landroid/view/ViewGroup$MarginLayoutParams;->marginStart:I", 0));
+            const int32_t endMargin = std::max(0, layoutParam(*this, *child,
+                "Landroid/view/ViewGroup$MarginLayoutParams;->marginEnd:I", 0));
+            if (startMargin != 0) (rtl ? effectiveRight : effectiveLeft) = startMargin;
+            if (endMargin != 0) (rtl ? effectiveLeft : effectiveRight) = endMargin;
+
+            int32_t horizontal = gravity & 0x07;
+            if ((gravity & 0x00800000) != 0 && rtl) {
+                if (horizontal == 0x03) horizontal = 0x05;
+                else if (horizontal == 0x05) horizontal = 0x03;
+            }
+            const int32_t parentLeft = padLeft;
+            const int32_t parentRight = std::max(parentLeft, parentWidth - padRight);
+            const int32_t parentTop = padTop;
+            const int32_t parentBottom = std::max(parentTop, parentHeight - padBottom);
+            switch (horizontal) {
+                case 0x01:  // CENTER_HORIZONTAL
+                    childLeft = parentLeft + (parentRight - parentLeft - cw) / 2 +
+                                effectiveLeft - effectiveRight;
+                    childRight = childLeft + cw;
+                    break;
+                case 0x05:  // RIGHT / END
+                    childRight = parentRight - effectiveRight;
+                    childLeft = childRight - cw;
+                    break;
+                case 0x07:  // FILL_HORIZONTAL
+                    childLeft = parentLeft + effectiveLeft;
+                    childRight = parentRight - effectiveRight;
+                    break;
+                default:    // LEFT / START
+                    childLeft = parentLeft + effectiveLeft;
+                    childRight = childLeft + cw;
+                    break;
+            }
+            switch (gravity & 0x70) {
+                case 0x10:  // CENTER_VERTICAL
+                    childTop = parentTop + (parentBottom - parentTop - ch) / 2 + tm - bm;
+                    childBottom = childTop + ch;
+                    break;
+                case 0x50:  // BOTTOM
+                    childBottom = parentBottom - bm;
+                    childTop = childBottom - ch;
+                    break;
+                case 0x70:  // FILL_VERTICAL
+                    childTop = parentTop + tm;
+                    childBottom = parentBottom - bm;
+                    break;
+                default:    // TOP
+                    childTop = parentTop + tm;
+                    childBottom = childTop + ch;
+                    break;
+            }
+        }
+
+        status = layoutView(childHandle, childLeft, childTop, childRight, childBottom);
         if (!status) return status;
         if (linear && orientation == 0) cursorX = childLeft + cw + rm;
         else if (linear) cursorY = childTop + ch + bm;
@@ -297,7 +389,11 @@ core::Status AndroidExecutionContext::performViewLayoutPass(uint32_t width, uint
     const uint32_t heightSpec = makeSpec(height, kExactly);
     auto status = measureView(contentViewHandle_, widthSpec, heightSpec);
     if (!status) return status;
-    return layoutView(contentViewHandle_, 0, 0, static_cast<int32_t>(width), static_cast<int32_t>(height));
+    status = layoutView(contentViewHandle_, 0, 0, static_cast<int32_t>(width), static_cast<int32_t>(height));
+    if (!status) return status;
+    // Global-layout listeners run once per completed layout pass, which is how widgets
+    // schedule work that depends on final geometry.
+    return dispatchViewTreeObserverGlobalLayout();
 }
 
 } // namespace mosaic::android

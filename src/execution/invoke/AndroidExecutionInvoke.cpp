@@ -3,10 +3,67 @@
 #include <mosaicandroid/execution/AndroidExecution.h>
 #include "../core/AndroidExecutionInternal.h"
 
+#include <algorithm>
+#include <limits>
+
 namespace mosaic::android {
 using namespace execution_detail;
 
-#include <limits>
+namespace {
+std::string toolchainFrameworkSymbol(const DexMethodReference& reference) {
+    std::string symbol;
+    symbol.reserve(reference.classDescriptor.size() + reference.name.size() +
+                   reference.prototypeDescriptor.size() + 2u);
+    symbol.append(reference.classDescriptor);
+    symbol.append("->");
+    symbol.append(reference.name);
+    symbol.append(reference.prototypeDescriptor);
+    return symbol;
+}
+}  // namespace
+
+core::Status AndroidExecutionContext::dispatchFrameworkObserved(
+    const DexMethodReference& reference, const DexInvokeRequest& request,
+    DexResult& result) {
+    const std::string symbol = toolchainFrameworkSymbol(reference);
+    auto& hits = frameworkDispatchHits_[symbol];
+    if (hits != std::numeric_limits<uint64_t>::max()) ++hits;
+    auto status = dispatchFramework(reference, request, result);
+    if (status) {
+        observedFrameworkSupport_.insert(symbol);
+        return status;
+    }
+    // A framework method Mosaic does not model is reported to the guest as a Java exception
+    // instead of a hard abort. AndroidX and application code wrap framework calls in
+    // try/finally blocks, so raising keeps guest state consistent (transaction flags, locks,
+    // cached values) and lets the app degrade instead of dying mid-operation. The symbol is
+    // recorded so the Toolchain still reports the gap.
+    if (status.code != core::StatusCode::Unsupported) return status;
+    unimplementedFrameworkCalls_.insert(symbol);
+    // The underlying reason travels with the exception: "not implemented" and "the semantic
+    // exists but rejects these arguments" (a regex feature, a charset, ...) need different
+    // follow-up work, and the Toolchain keys off the symbol either way.
+    auto raiseStatus = raiseJavaException(
+        "Ljava/lang/UnsupportedOperationException;",
+        "Mosaic cannot execute " + symbol + ": " + status.message);
+    if (!raiseStatus) return raiseStatus;
+    // The pending exception is now set; returning the original status lets the interpreter
+    // route it through the guest's handlers.
+    return status;
+}
+
+std::vector<AndroidFrameworkDispatchEvidence>
+AndroidExecutionContext::frameworkDispatchEvidence() const {
+    std::vector<AndroidFrameworkDispatchEvidence> out;
+    out.reserve(frameworkDispatchHits_.size());
+    for (const auto& [symbol, hits] : frameworkDispatchHits_) {
+        out.push_back({symbol, hits, observedFrameworkSupport_.contains(symbol)});
+    }
+    std::sort(out.begin(), out.end(), [](const auto& lhs, const auto& rhs) {
+        return lhs.symbol < rhs.symbol;
+    });
+    return out;
+}
 
 class AndroidExecutionContext::MethodDelegate final : public DexInterpreterDelegate {
 public:
@@ -76,6 +133,18 @@ public:
     core::Status isInstanceOf(const DexTypeRequest& request,
                               DexRegister object, bool& result) override {
         return context_.isInstanceOf(callerDex_, request.typeIndex, object, result);
+    }
+
+    bool describeTypeCheck(uint32_t typeIndex, DexRegister object,
+                           std::string& out) const override {
+        std::string target;
+        if (!context_.cachedTypeDescriptor(callerDex_, typeIndex, target)) return false;
+        out = "target " + binaryClassName(target);
+        const auto* value = context_.object(object);
+        out += value == nullptr
+                   ? ", object handle is not a live object"
+                   : ", object class " + binaryClassName(value->classDescriptor);
+        return true;
     }
 
     core::Status newArray(const DexTypeRequest& request, uint32_t length,
@@ -162,6 +231,23 @@ core::Status AndroidExecutionContext::dispatchInvoke(const LoadedDex& callerDex,
     const LoadedDex* targetDex = nullptr;
     DexMethodDefinition targetMethod;
 
+    // AndroidX transitions are presentation-only work. Interpreting the full
+    // TransitionManager capture/animation pipeline recursively walks the entire
+    // semantic View tree on the UI thread and can turn a simple navigation tap
+    // into seconds of guest execution. Mosaic presents the resulting state
+    // directly, so treat delayed transitions as zero-duration transitions while
+    // leaving all state mutations after this call in guest code untouched.
+    if (request.kind == DexInvokeKind::Static &&
+        reference.classDescriptor == "Landroidx/transition/TransitionManager;" &&
+        ((reference.name == "beginDelayedTransition" &&
+          (reference.prototypeDescriptor == "(Landroid/view/ViewGroup;)V" ||
+           reference.prototypeDescriptor == "(Landroid/view/ViewGroup;Landroidx/transition/Transition;)V")) ||
+         (reference.name == "endTransitions" &&
+          reference.prototypeDescriptor == "(Landroid/view/ViewGroup;)V"))) {
+        result.kind = DexValueKind::Void;
+        return core::Status::ok();
+    }
+
     if (request.kind != DexInvokeKind::Static) {
         if (request.argumentWords.empty())
             return invalid("Android instance invoke has no receiver: " + methodIdentity(reference));
@@ -245,7 +331,7 @@ core::Status AndroidExecutionContext::dispatchInvoke(const LoadedDex& callerDex,
             if (!isFrameworkDescriptor(reference.classDescriptor) && !frameworkClass.empty()) {
                 reference.classDescriptor = std::move(frameworkClass);
             }
-            return dispatchFramework(reference, request, result);
+            return dispatchFrameworkObserved(reference, request, result);
         }
 
         case DexInvokeKind::Super:
@@ -262,7 +348,7 @@ core::Status AndroidExecutionContext::dispatchInvoke(const LoadedDex& callerDex,
                                                     request.argumentWords, depth, result);
             }
             if (status.code != core::StatusCode::NotFound) return status;
-            return dispatchFramework(reference, request, result);
+            return dispatchFrameworkObserved(reference, request, result);
     }
 
     return unsupported("Android invoke dispatch category is unsupported");
@@ -375,6 +461,44 @@ core::Status AndroidExecutionContext::executeActivityOnCreate(
     if (result.kind != DexValueKind::Void) {
         return invalid("Android Activity.onCreate returned a non-void value");
     }
+    return core::Status::ok();
+}
+
+core::Status AndroidExecutionContext::executeActivityLifecycleCallback(
+    AndroidObjectHandle activity, std::string_view callbackName) {
+    const auto* activityObject = object(activity);
+    if (activityObject == nullptr || activityObject->kind != AndroidObjectKind::Activity)
+        return invalid("Android Activity lifecycle callback receiver is invalid");
+    if (callbackName != "onStart" && callbackName != "onResume" &&
+        callbackName != "onPause" && callbackName != "onStop" &&
+        callbackName != "onRestart" && callbackName != "onDestroy")
+        return invalid("Android Activity lifecycle callback name is unsupported");
+
+    const LoadedDex* dex = nullptr;
+    DexMethodDefinition method;
+    std::string frameworkClass;
+    auto status = resolveVirtualTarget(activity, callbackName, "()V",
+                                       dex, method, frameworkClass);
+    if (!status) return status;
+
+    const DexRegister incoming[] = {activity};
+    DexResult result;
+    if (dex != nullptr) {
+        status = executeDefinedMethodInternal(*dex, method, incoming, 0, result);
+    } else {
+        DexMethodReference reference;
+        reference.classDescriptor = frameworkClass.empty()
+            ? std::string("Landroid/app/Activity;") : frameworkClass;
+        reference.name = std::string(callbackName);
+        reference.prototypeDescriptor = "()V";
+        DexInvokeRequest request;
+        request.kind = DexInvokeKind::Virtual;
+        request.argumentWords = incoming;
+        status = dispatchFramework(reference, request, result);
+    }
+    if (!status) return status;
+    if (result.kind != DexValueKind::Void)
+        return invalid("Android Activity lifecycle callback returned a non-void value");
     return core::Status::ok();
 }
 

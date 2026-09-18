@@ -64,6 +64,66 @@ core::Status AndroidExecutionContext::dispatchAndroidMatrixSemantics(
     if (reference.name == "reset" && reference.prototypeDescriptor == "()V") {
         store(*matrix, identity()); result.kind = DexValueKind::Void; return core::Status::ok();
     }
+    // setRectToRect maps one rectangle onto another. Material's FloatingActionButton uses it to
+    // scale its icon inside the button, so the transform has to be a real one: uniform scale for
+    // CENTER/START/END and independent axis scaling for FILL.
+    if (reference.name == "setRectToRect" &&
+        reference.prototypeDescriptor ==
+            "(Landroid/graphics/RectF;Landroid/graphics/RectF;Landroid/graphics/Matrix$ScaleToFit;)Z" &&
+        request.argumentWords.size() == 4) {
+        auto readRect = [&](size_t word) -> bool {
+            const auto* rect = object(request.argumentWords[word]);
+            if (rect == nullptr) return false;
+            for (const std::string_view key : {"Landroid/graphics/RectF;->left:F", "Landroid/graphics/RectF;->top:F",
+                                               "Landroid/graphics/RectF;->right:F", "Landroid/graphics/RectF;->bottom:F"}) {
+                if (!rect->instanceFields.contains(std::string(key))) return false;
+            }
+            return true;
+        };
+        if (!readRect(1) || !readRect(2))
+            return invalid("Matrix.setRectToRect requires non-empty RectF bounds");
+        auto rectValue = [&](size_t word, std::string_view key) {
+            return std::bit_cast<float>(static_cast<uint32_t>(
+                object(request.argumentWords[word])->instanceFields.at(std::string(key)).bits));
+        };
+        const float sourceLeft = rectValue(1, "Landroid/graphics/RectF;->left:F");
+        const float sourceTop = rectValue(1, "Landroid/graphics/RectF;->top:F");
+        const float sourceRight = rectValue(1, "Landroid/graphics/RectF;->right:F");
+        const float sourceBottom = rectValue(1, "Landroid/graphics/RectF;->bottom:F");
+        const float destinationLeft = rectValue(2, "Landroid/graphics/RectF;->left:F");
+        const float destinationTop = rectValue(2, "Landroid/graphics/RectF;->top:F");
+        const float destinationWidth = rectValue(2, "Landroid/graphics/RectF;->right:F") - destinationLeft;
+        const float destinationHeight = rectValue(2, "Landroid/graphics/RectF;->bottom:F") - destinationTop;
+        const float sourceWidth = sourceRight - sourceLeft;
+        const float sourceHeight = sourceBottom - sourceTop;
+        const auto* fitMode = object(request.argumentWords[3]);
+        // ScaleToFit ordinals: FILL=0, START=1, CENTER=2, END=3.
+        const int32_t mode = fitMode == nullptr ? 2 : fitMode->intValue;
+        float scaleX = sourceWidth == 0.0f ? 1.0f : destinationWidth / sourceWidth;
+        float scaleY = sourceHeight == 0.0f ? 1.0f : destinationHeight / sourceHeight;
+        if (mode != 0) {
+            const float uniform = std::min(scaleX, scaleY);
+            scaleX = uniform;
+            scaleY = uniform;
+        }
+        float offsetX = destinationLeft;
+        float offsetY = destinationTop;
+        const float scaledWidth = sourceWidth * scaleX;
+        const float scaledHeight = sourceHeight * scaleY;
+        if (mode == 2) {
+            offsetX += (destinationWidth - scaledWidth) / 2.0f;
+            offsetY += (destinationHeight - scaledHeight) / 2.0f;
+        } else if (mode == 3) {
+            offsetX += destinationWidth - scaledWidth;
+            offsetY += destinationHeight - scaledHeight;
+        }
+        Mat transform = multiply(translate(offsetX, offsetY), scale(scaleX, scaleY));
+        transform = multiply(transform, translate(-sourceLeft, -sourceTop));
+        store(*matrix, transform);
+        result = {DexValueKind::Int32, 1u};
+        return core::Status::ok();
+    }
+
     if (reference.name == "isIdentity" && reference.prototypeDescriptor == "()Z") {
         const auto m = load(*matrix), i = identity();
         bool same = true; for (size_t n=0;n<m.size();++n) same &= std::fabs(m[n]-i[n]) < 1e-6f;

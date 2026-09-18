@@ -151,6 +151,15 @@ public:
                                    "DEX runtime type checks are not implemented by runtime delegate");
     }
 
+    /// Optional diagnostics hook used when a type check rejects an object. It lets the
+    /// runtime name both the expected type and the object's actual class, which is what
+    /// turns a rejected check-cast into an actionable compatibility report.
+    virtual bool describeTypeCheck(uint32_t /*typeIndex*/, DexRegister /*object*/,
+                                   std::string& out) const {
+        out.clear();
+        return false;
+    }
+
     virtual core::Status newArray(const DexTypeRequest&, uint32_t, DexRegister&) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "DEX array allocation is not implemented by runtime delegate");

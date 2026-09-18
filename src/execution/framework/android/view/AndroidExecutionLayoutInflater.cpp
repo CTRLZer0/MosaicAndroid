@@ -243,22 +243,40 @@ core::Status AndroidExecutionContext::dispatchAndroidViewSemantics(
     if (reference.name == "setFactory" &&
         reference.prototypeDescriptor == "(Landroid/view/LayoutInflater$Factory;)V" &&
         request.argumentWords.size() == 2) {
-        if (inflater->factoryHandle != 0)
+        if (inflater->factorySet)
             return invalid("LayoutInflater.setFactory would throw IllegalStateException");
+        if (request.argumentWords[1] == 0)
+            return invalid("LayoutInflater.setFactory would throw NullPointerException");
+        inflater->factorySet = true;
         inflater->factoryHandle = request.argumentWords[1];
+        inflater->factory2Chain.insert(inflater->factory2Chain.begin(), request.argumentWords[1]);
         result.kind = DexValueKind::Void;
         return core::Status::ok();
     }
     if (reference.name == "setFactory2" &&
         reference.prototypeDescriptor == "(Landroid/view/LayoutInflater$Factory2;)V" &&
         request.argumentWords.size() == 2) {
-        if (inflater->factory2Handle != 0)
+        if (inflater->factorySet)
             return invalid("LayoutInflater.setFactory2 would throw IllegalStateException");
+        if (request.argumentWords[1] == 0)
+            return invalid("LayoutInflater.setFactory2 would throw NullPointerException");
+        inflater->factorySet = true;
+        inflater->factoryHandle = request.argumentWords[1];
         inflater->factory2Handle = request.argumentWords[1];
-        if (inflater->factoryHandle == 0) inflater->factoryHandle = request.argumentWords[1];
+        inflater->factory2Chain.insert(inflater->factory2Chain.begin(), request.argumentWords[1]);
         result.kind = DexValueKind::Void;
         return core::Status::ok();
     }
+    if (reference.name == "setPrivateFactory" &&
+        reference.prototypeDescriptor == "(Landroid/view/LayoutInflater$Factory2;)V" &&
+        request.argumentWords.size() == 2) {
+        if (request.argumentWords[1] == 0)
+            return invalid("LayoutInflater.setPrivateFactory requires a non-null factory");
+        inflater->privateFactoryHandle = request.argumentWords[1];
+        result.kind = DexValueKind::Void;
+        return core::Status::ok();
+    }
+
     if (reference.name == "cloneInContext" &&
         reference.prototypeDescriptor == "(Landroid/content/Context;)Landroid/view/LayoutInflater;" &&
         request.argumentWords.size() == 2) {
@@ -274,6 +292,8 @@ core::Status AndroidExecutionContext::dispatchAndroidViewSemantics(
 
         const AndroidObjectHandle factory = inflater->factoryHandle;
         const AndroidObjectHandle factory2 = inflater->factory2Handle;
+        const AndroidObjectHandle privateFactory = inflater->privateFactoryHandle;
+        const auto factory2Chain = inflater->factory2Chain;
         AndroidObjectHandle clone = 0;
         status = allocateObject("Landroid/view/LayoutInflater;", clone);
         if (!status) return status;
@@ -282,6 +302,12 @@ core::Status AndroidExecutionContext::dispatchAndroidViewSemantics(
         state->contextHandle = context;
         state->factoryHandle = factory;
         state->factory2Handle = factory2;
+        state->privateFactoryHandle = privateFactory;
+        state->factory2Chain = factory2Chain;
+        // AOSP's copy constructor intentionally does not copy mFactorySet.
+        // A clone may inherit factories and still accept one setFactory* call,
+        // which merges the new factory in front of the inherited chain.
+        state->factorySet = false;
         result = {DexValueKind::ObjectReference, clone};
         return core::Status::ok();
     }

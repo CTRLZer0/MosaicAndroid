@@ -114,6 +114,20 @@ core::Status AndroidExecutionContext::dispatchAndroidAppSemantics(
         return core::Status::ok();
     }
 
+    if (activity &&
+        (reference.name == "onStart" || reference.name == "onResume" ||
+         reference.name == "onPause" || reference.name == "onStop" ||
+         reference.name == "onRestart" || reference.name == "onDestroy") &&
+        reference.prototypeDescriptor == "()V" && request.argumentWords.size() == 1) {
+        auto* activityObject = mutableObject(request.argumentWords[0]);
+        if (activityObject == nullptr) return invalid("Activity lifecycle receiver is invalid");
+        activityObject->instanceFields[std::string("android.app.Activity:lifecycle:") + reference.name] =
+            {DexValueKind::Int32, 1u};
+        handled = true;
+        result.kind = DexValueKind::Void;
+        return core::Status::ok();
+    }
+
     if (activity && reference.name == "getLayoutInflater" &&
         reference.prototypeDescriptor == "()Landroid/view/LayoutInflater;" &&
         request.argumentWords.size() == 1) {
@@ -122,6 +136,35 @@ core::Status AndroidExecutionContext::dispatchAndroidAppSemantics(
         if (!status) return status;
         handled = true;
         result = {DexValueKind::ObjectReference, inflater};
+        return core::Status::ok();
+    }
+
+    const bool startActivity = activity && reference.name == "startActivity" &&
+        (reference.prototypeDescriptor == "(Landroid/content/Intent;)V" ||
+         reference.prototypeDescriptor == "(Landroid/content/Intent;Landroid/os/Bundle;)V");
+    const bool startActivityForResult = activity && reference.name == "startActivityForResult" &&
+        (reference.prototypeDescriptor == "(Landroid/content/Intent;I)V" ||
+         reference.prototypeDescriptor == "(Landroid/content/Intent;ILandroid/os/Bundle;)V");
+    if ((startActivity || startActivityForResult) && request.argumentWords.size() >= 2) {
+        auto* activityObject = mutableObject(request.argumentWords[0]);
+        const auto* intent = object(request.argumentWords[1]);
+        if (activityObject == nullptr) return invalid("Activity launch receiver is invalid");
+        if (intent == nullptr || intent->classDescriptor != "Landroid/content/Intent;")
+            return invalid("Activity launch requires an Intent");
+        activityObject->instanceFields["android.app.Activity:lastStartedActivityIntent"] =
+            {DexValueKind::ObjectReference, request.argumentWords[1]};
+        activityObject->instanceFields["android.app.Activity:lastStartedActivityRequestCode"] =
+            {DexValueKind::Int32, startActivityForResult && request.argumentWords.size() >= 3
+                ? request.argumentWords[2] : static_cast<uint32_t>(-1)};
+        const size_t optionsIndex = startActivityForResult ? 3u : 2u;
+        if (request.argumentWords.size() > optionsIndex) {
+            activityObject->instanceFields["android.app.Activity:lastStartedActivityOptions"] =
+                {DexValueKind::ObjectReference, request.argumentWords[optionsIndex]};
+        } else {
+            activityObject->instanceFields.erase("android.app.Activity:lastStartedActivityOptions");
+        }
+        handled = true;
+        result.kind = DexValueKind::Void;
         return core::Status::ok();
     }
 

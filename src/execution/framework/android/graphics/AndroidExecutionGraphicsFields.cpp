@@ -8,16 +8,22 @@ namespace mosaic::android {
 core::Status AndroidExecutionContext::readAndroidGraphicsStaticField(
     const DexFieldReference& reference, DexResult& out, bool& handled) {
     handled = false;
-    struct PaintEnumSet { std::string_view descriptor; std::array<std::string_view, 3> names; };
+    // Graphics enums are singleton objects on the platform: each constant is allocated once
+    // and cached, so identity comparisons (==, switch maps) behave like Android's.
+    struct PaintEnumSet { std::string_view descriptor; std::array<std::string_view, 4> names; };
     static constexpr PaintEnumSet paintEnums[] = {
-        {"Landroid/graphics/Paint$Style;", {"FILL", "STROKE", "FILL_AND_STROKE"}},
-        {"Landroid/graphics/Paint$Cap;", {"BUTT", "ROUND", "SQUARE"}},
-        {"Landroid/graphics/Paint$Join;", {"MITER", "ROUND", "BEVEL"}},
+        {"Landroid/graphics/Paint$Style;", {"FILL", "STROKE", "FILL_AND_STROKE", ""}},
+        {"Landroid/graphics/Paint$Cap;", {"BUTT", "ROUND", "SQUARE", ""}},
+        {"Landroid/graphics/Paint$Join;", {"MITER", "ROUND", "BEVEL", ""}},
+        {"Landroid/graphics/Matrix$ScaleToFit;", {"FILL", "START", "CENTER", "END"}},
+        {"Landroid/graphics/Path$FillType;", {"WINDING", "EVEN_ODD", "INVERSE_WINDING", "INVERSE_EVEN_ODD"}},
+        {"Landroid/graphics/Bitmap$Config;", {"ALPHA_8", "RGB_565", "ARGB_4444", "ARGB_8888"}},
+        {"Landroid/graphics/Shader$TileMode;", {"CLAMP", "REPEAT", "MIRROR", ""}},
     };
     for (const auto& set : paintEnums) {
         if (reference.classDescriptor != set.descriptor || reference.typeDescriptor != set.descriptor) continue;
         for (size_t ordinal = 0; ordinal < set.names.size(); ++ordinal) {
-            if (reference.name != set.names[ordinal]) continue;
+            if (set.names[ordinal].empty() || reference.name != set.names[ordinal]) continue;
             AndroidObjectHandle value = 0;
             auto status = allocateObject(reference.classDescriptor, value);
             if (!status) return status;

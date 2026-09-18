@@ -2,10 +2,55 @@
 #include "../../../core/AndroidExecutionInternal.h"
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 
 namespace mosaic::android {
 using namespace execution_detail;
+
+core::Status AndroidExecutionContext::readAndroidOsStaticField(
+    const DexFieldReference& reference, DexResult& out, bool& handled) {
+    handled = false;
+    if (reference.classDescriptor != "Landroid/os/Environment;" ||
+        reference.typeDescriptor != "Ljava/lang/String;") {
+        return core::Status::ok();
+    }
+
+    struct EnvironmentStringField {
+        std::string_view name;
+        std::string_view value;
+    };
+    static constexpr std::array<EnvironmentStringField, 17> kFields{{
+        {"MEDIA_UNKNOWN", "unknown"}, {"MEDIA_REMOVED", "removed"},
+        {"MEDIA_UNMOUNTED", "unmounted"}, {"MEDIA_CHECKING", "checking"},
+        {"MEDIA_NOFS", "nofs"}, {"MEDIA_MOUNTED", "mounted"},
+        {"MEDIA_MOUNTED_READ_ONLY", "mounted_ro"}, {"MEDIA_SHARED", "shared"},
+        {"MEDIA_BAD_REMOVAL", "bad_removal"}, {"MEDIA_UNMOUNTABLE", "unmountable"},
+        {"DIRECTORY_MUSIC", "Music"}, {"DIRECTORY_PODCASTS", "Podcasts"},
+        {"DIRECTORY_RINGTONES", "Ringtones"}, {"DIRECTORY_ALARMS", "Alarms"},
+        {"DIRECTORY_NOTIFICATIONS", "Notifications"}, {"DIRECTORY_PICTURES", "Pictures"},
+        {"DIRECTORY_MOVIES", "Movies"},
+    }};
+    std::string_view value;
+    for (const auto& field : kFields) {
+        if (field.name == reference.name) { value = field.value; break; }
+    }
+    if (value.empty()) {
+        if (reference.name == "DIRECTORY_DOWNLOADS") value = "Download";
+        else if (reference.name == "DIRECTORY_DCIM") value = "DCIM";
+        else if (reference.name == "DIRECTORY_DOCUMENTS") value = "Documents";
+        else if (reference.name == "DIRECTORY_SCREENSHOTS") value = "Screenshots";
+        else if (reference.name == "DIRECTORY_AUDIOBOOKS") value = "Audiobooks";
+        else if (reference.name == "DIRECTORY_RECORDINGS") value = "Recordings";
+        else return core::Status::ok();
+    }
+    AndroidObjectHandle string = 0;
+    auto status = internString(std::string(value), string);
+    if (!status) return status;
+    handled = true;
+    out = {DexValueKind::ObjectReference, string};
+    return core::Status::ok();
+}
 
 core::Status AndroidExecutionContext::dispatchAndroidOsSemantics(
     const DexMethodReference& reference,

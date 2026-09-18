@@ -9,6 +9,8 @@ using namespace execution_detail;
 namespace {
 constexpr std::string_view kOverScroller = "Landroid/widget/OverScroller;";
 constexpr std::string_view kScroller = "Landroid/widget/Scroller;";
+constexpr std::string_view kFilter = "Landroid/widget/Filter;";
+constexpr std::string_view kFilterResults = "Landroid/widget/Filter$FilterResults;";
 std::string field(std::string_view name) {
     return std::string(kOverScroller) + ":" + std::string(name);
 }
@@ -25,6 +27,108 @@ core::Status AndroidExecutionContext::dispatchAndroidWidgetSemantics(
     const DexMethodReference& reference, const DexInvokeRequest& request,
     DexResult& result, bool& handled) {
     handled = false;
+
+    if (reference.classDescriptor == kFilterResults) {
+        if (reference.name != "<init>" || reference.prototypeDescriptor != "()V" ||
+            request.argumentWords.size() != 1)
+            return core::Status::ok();
+        auto* results = mutableObject(request.argumentWords[0]);
+        if (results == nullptr) return invalid("FilterResults constructor receiver is invalid");
+        results->instanceFields[std::string(kFilterResults) + "->count:I"] = {DexValueKind::Int32, 0};
+        results->instanceFields[std::string(kFilterResults) + "->values:Ljava/lang/Object;"] =
+            {DexValueKind::ObjectReference, 0};
+        result.kind = DexValueKind::Void;
+        handled = true;
+        return core::Status::ok();
+    }
+
+    if (reference.classDescriptor == kFilter) {
+        if (request.argumentWords.empty()) return invalid("Filter receiver is missing");
+        auto* filter = mutableObject(request.argumentWords[0]);
+        if (filter == nullptr) return invalid("Filter receiver is invalid");
+        handled = true;
+        if (reference.name == "<init>" && reference.prototypeDescriptor == "()V" &&
+            request.argumentWords.size() == 1) {
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        const bool simpleFilter = reference.name == "filter" &&
+            reference.prototypeDescriptor == "(Ljava/lang/CharSequence;)V" &&
+            request.argumentWords.size() == 2;
+        const bool listenerFilter = reference.name == "filter" &&
+            reference.prototypeDescriptor ==
+                "(Ljava/lang/CharSequence;Landroid/widget/Filter$FilterListener;)V" &&
+            request.argumentWords.size() == 3;
+        if (simpleFilter || listenerFilter) {
+            const AndroidObjectHandle receiver = request.argumentWords[0];
+            const AndroidObjectHandle constraint = request.argumentWords[1];
+            const LoadedDex* targetDex = nullptr;
+            DexMethodDefinition targetMethod;
+            std::string frameworkClass;
+            auto status = resolveVirtualTarget(receiver, "performFiltering",
+                "(Ljava/lang/CharSequence;)Landroid/widget/Filter$FilterResults;",
+                targetDex, targetMethod, frameworkClass);
+            if (!status) return status;
+            if (targetDex == nullptr)
+                return unsupported("Filter subclass does not implement performFiltering");
+            const DexRegister filteringArgs[] = {receiver, constraint};
+            DexResult filteringResult;
+            status = executeDefinedMethodInternal(*targetDex, targetMethod, filteringArgs, 0, filteringResult);
+            if (!status) return status;
+            if (filteringResult.kind != DexValueKind::ObjectReference)
+                return invalid("Filter.performFiltering returned a non-object result");
+            const AndroidObjectHandle results = static_cast<AndroidObjectHandle>(filteringResult.bits);
+            if (results != 0 && object(results) == nullptr)
+                return invalid("Filter.performFiltering returned an invalid FilterResults handle");
+
+            targetDex = nullptr;
+            targetMethod = {};
+            frameworkClass.clear();
+            status = resolveVirtualTarget(receiver, "publishResults",
+                "(Ljava/lang/CharSequence;Landroid/widget/Filter$FilterResults;)V",
+                targetDex, targetMethod, frameworkClass);
+            if (!status) return status;
+            if (targetDex == nullptr)
+                return unsupported("Filter subclass does not implement publishResults");
+            const DexRegister publishArgs[] = {receiver, constraint, results};
+            DexResult publishResult;
+            status = executeDefinedMethodInternal(*targetDex, targetMethod, publishArgs, 0, publishResult);
+            if (!status) return status;
+            if (publishResult.kind != DexValueKind::Void)
+                return invalid("Filter.publishResults returned a non-void value");
+
+            if (listenerFilter && request.argumentWords[2] != 0) {
+                int32_t count = 0;
+                if (const auto* state = object(results); state != nullptr) {
+                    for (const auto& [key, value] : state->instanceFields) {
+                        if (key.ends_with("->count:I")) {
+                            count = static_cast<int32_t>(value.bits);
+                            break;
+                        }
+                    }
+                }
+                const AndroidObjectHandle listener = request.argumentWords[2];
+                targetDex = nullptr;
+                targetMethod = {};
+                frameworkClass.clear();
+                status = resolveVirtualTarget(listener, "onFilterComplete", "(I)V",
+                                              targetDex, targetMethod, frameworkClass);
+                if (!status) return status;
+                if (targetDex != nullptr) {
+                    const DexRegister listenerArgs[] = {listener, static_cast<uint32_t>(count)};
+                    DexResult listenerResult;
+                    status = executeDefinedMethodInternal(*targetDex, targetMethod,
+                                                          listenerArgs, 0, listenerResult);
+                    if (!status) return status;
+                }
+            }
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        handled = false;
+        return core::Status::ok();
+    }
+
     if ((reference.classDescriptor != kOverScroller && reference.classDescriptor != kScroller) ||
         request.argumentWords.empty())
         return core::Status::ok();

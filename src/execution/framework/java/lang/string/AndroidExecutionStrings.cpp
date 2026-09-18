@@ -1,7 +1,10 @@
 #include <mosaicandroid/execution/AndroidExecution.h>
 #include "../../../../core/AndroidExecutionInternal.h"
+#include "../../../../core/JavaCaseMap.h"
+#include "../../../../core/JavaValueFormat.h"
 #include "../../util/regex/JavaRegexEngine.h"
 
+#include <bit>
 #include <charconv>
 #include <cstring>
 #include <limits>
@@ -12,63 +15,11 @@ using namespace execution_detail;
 namespace {
 
 bool decodeUtf8(std::string_view input, std::u16string& out) {
-    out.clear();
-    for (size_t i = 0; i < input.size();) {
-        uint32_t cp = 0;
-        const uint8_t lead = static_cast<uint8_t>(input[i]);
-        size_t count = 0;
-        if (lead < 0x80) { cp = lead; count = 1; }
-        else if ((lead & 0xe0u) == 0xc0u) { cp = lead & 0x1fu; count = 2; }
-        else if ((lead & 0xf0u) == 0xe0u) { cp = lead & 0x0fu; count = 3; }
-        else if ((lead & 0xf8u) == 0xf0u) { cp = lead & 0x07u; count = 4; }
-        else return false;
-        if (i + count > input.size()) return false;
-        for (size_t j = 1; j < count; ++j) {
-            const uint8_t ch = static_cast<uint8_t>(input[i + j]);
-            if ((ch & 0xc0u) != 0x80u) return false;
-            cp = (cp << 6u) | (ch & 0x3fu);
-        }
-        if ((count == 2 && cp < 0x80u) || (count == 3 && cp < 0x800u) ||
-            (count == 4 && cp < 0x10000u) || cp > 0x10ffffu ||
-            (cp >= 0xd800u && cp <= 0xdfffu)) return false;
-        if (cp <= 0xffffu) out.push_back(static_cast<char16_t>(cp));
-        else {
-            cp -= 0x10000u;
-            out.push_back(static_cast<char16_t>(0xd800u + (cp >> 10u)));
-            out.push_back(static_cast<char16_t>(0xdc00u + (cp & 0x3ffu)));
-        }
-        i += count;
-    }
-    return true;
+    return decodeUtf16(input, out);
 }
 
 std::string encodeUtf8(std::u16string_view input) {
-    std::string out;
-    for (size_t i = 0; i < input.size(); ++i) {
-        uint32_t cp = input[i];
-        if (cp >= 0xd800u && cp <= 0xdbffu && i + 1 < input.size()) {
-            const uint32_t low = input[i + 1];
-            if (low >= 0xdc00u && low <= 0xdfffu) {
-                cp = 0x10000u + ((cp - 0xd800u) << 10u) + (low - 0xdc00u);
-                ++i;
-            }
-        }
-        if (cp < 0x80u) out.push_back(static_cast<char>(cp));
-        else if (cp < 0x800u) {
-            out.push_back(static_cast<char>(0xc0u | (cp >> 6u)));
-            out.push_back(static_cast<char>(0x80u | (cp & 0x3fu)));
-        } else if (cp < 0x10000u) {
-            out.push_back(static_cast<char>(0xe0u | (cp >> 12u)));
-            out.push_back(static_cast<char>(0x80u | ((cp >> 6u) & 0x3fu)));
-            out.push_back(static_cast<char>(0x80u | (cp & 0x3fu)));
-        } else {
-            out.push_back(static_cast<char>(0xf0u | (cp >> 18u)));
-            out.push_back(static_cast<char>(0x80u | ((cp >> 12u) & 0x3fu)));
-            out.push_back(static_cast<char>(0x80u | ((cp >> 6u) & 0x3fu)));
-            out.push_back(static_cast<char>(0x80u | (cp & 0x3fu)));
-        }
-    }
-    return out;
+    return encodeUtf16(input);
 }
 
 bool utf16Value(const AndroidObjectInfo* object, std::u16string& out) {
@@ -85,6 +36,67 @@ core::Status AndroidExecutionContext::dispatchJavaStringSemantics(
                          reference.classDescriptor == "Ljava/lang/StringBuffer;";
     if (!string && !builder) return core::Status::ok();
     handled = true;
+    if (string && request.kind == DexInvokeKind::Static && reference.name == "valueOf") {
+        // java.lang.String.valueOf is the conversion the compiler and generated code route
+        // every constant conversion through. Provide the whole overload family so guest code
+        // observes identical text for primitives, char arrays and arbitrary objects.
+        const std::string& prototype = reference.prototypeDescriptor;
+        AndroidObjectHandle text = 0;
+        auto intern = [&](std::string value) -> core::Status {
+            auto status = internString(std::move(value), text);
+            if (!status) return status;
+            result = {DexValueKind::ObjectReference, text};
+            return core::Status::ok();
+        };
+        if (prototype == "(Ljava/lang/Object;)Ljava/lang/String;" && request.argumentWords.size() == 1) {
+            const AndroidObjectHandle handle = request.argumentWords[0];
+            if (handle == 0) return intern("null");
+            const auto* argument = object(handle);
+            if (argument == nullptr) return invalid("String.valueOf received an invalid object handle");
+            return intern(javaObjectTextValue(*argument, handle));
+        }
+        if (prototype == "(Z)Ljava/lang/String;" && request.argumentWords.size() == 1)
+            return intern(request.argumentWords[0] ? "true" : "false");
+        if (prototype == "(I)Ljava/lang/String;" && request.argumentWords.size() == 1)
+            return intern(std::to_string(static_cast<int32_t>(request.argumentWords[0])));
+        if (prototype == "(J)Ljava/lang/String;" && request.argumentWords.size() == 2) {
+            const int64_t value = static_cast<int64_t>(
+                static_cast<uint64_t>(request.argumentWords[0]) |
+                (static_cast<uint64_t>(request.argumentWords[1]) << 32u));
+            return intern(std::to_string(value));
+        }
+        if (prototype == "(F)Ljava/lang/String;" && request.argumentWords.size() == 1)
+            return intern(java_format::javaFloatString(std::bit_cast<float>(request.argumentWords[0])));
+        if (prototype == "(D)Ljava/lang/String;" && request.argumentWords.size() == 2) {
+            const uint64_t bits = static_cast<uint64_t>(request.argumentWords[0]) |
+                                  (static_cast<uint64_t>(request.argumentWords[1]) << 32u);
+            return intern(java_format::javaDoubleString(std::bit_cast<double>(bits)));
+        }
+        if (prototype == "(C)Ljava/lang/String;" && request.argumentWords.size() == 1)
+            return intern(encodeUtf8(
+                std::u16string(1, static_cast<char16_t>(request.argumentWords[0]))));
+        if ((prototype == "([C)Ljava/lang/String;" && request.argumentWords.size() == 1) ||
+            (prototype == "([CII)Ljava/lang/String;" && request.argumentWords.size() == 3)) {
+            const auto* characters = object(request.argumentWords[0]);
+            if (characters == nullptr)
+                return invalid("String.valueOf received an invalid char[] handle");
+            const size_t length = characters->arrayElements.size();
+            size_t begin = 0;
+            size_t end = length;
+            if (prototype == "([CII)Ljava/lang/String;") {
+                begin = request.argumentWords[1];
+                end = begin + request.argumentWords[2];
+            }
+            if (begin > end || end > length)
+                return invalid("String.valueOf would throw StringIndexOutOfBoundsException");
+            std::u16string converted;
+            converted.reserve(end - begin);
+            for (size_t index = begin; index < end; ++index)
+                converted.push_back(static_cast<char16_t>(characters->arrayElements[index].bits));
+            return intern(encodeUtf8(converted));
+        }
+        return unsupported("java.lang.String.valueOf overload is not implemented yet: " + prototype);
+    }
     if (request.argumentWords.empty()) return invalid("java.lang string receiver is missing");
     auto* receiver = mutableObject(request.argumentWords[0]);
     if (receiver == nullptr) return invalid("java.lang string receiver is invalid");
@@ -162,6 +174,102 @@ core::Status AndroidExecutionContext::dispatchJavaStringSemantics(
             result = {DexValueKind::Int32, self.find(needle) != std::u16string::npos ? 1u : 0u};
             return core::Status::ok();
         }
+        // The complete java.lang.String search family. Both directions share the JDK
+        // contracts: indexOf() clamps a negative start to 0, lastIndexOf() clamps a start
+        // past the last possible match start and returns the greatest matching start index,
+        // and an empty needle matches at the clamped start position.
+        const bool lastIndexSearch = reference.name == "lastIndexOf";
+        const bool indexSearch = reference.name == "indexOf" || lastIndexSearch;
+        if (indexSearch && request.argumentWords.size() >= 2) {
+            auto charSearch = [&](uint32_t codePoint, int32_t fromIndex) -> int32_t {
+                if (codePoint > 0x10ffffu) return -1;
+                auto matchesAt = [&](size_t index) -> bool {
+                    if (codePoint <= 0xffffu)
+                        return static_cast<uint32_t>(self[index]) == codePoint;
+                    const uint32_t offset = codePoint - 0x10000u;
+                    return index + 1 < self.size() &&
+                           static_cast<uint32_t>(self[index]) == 0xd800u + (offset >> 10u) &&
+                           static_cast<uint32_t>(self[index + 1]) == 0xdc00u + (offset & 0x3ffu);
+                };
+                if (lastIndexSearch) {
+                    if (fromIndex < 0) return -1;
+                    if (static_cast<size_t>(fromIndex) >= self.size())
+                        fromIndex = static_cast<int32_t>(self.size()) - 1;
+                    for (int64_t index = fromIndex; index >= 0; --index)
+                        if (matchesAt(static_cast<size_t>(index))) return static_cast<int32_t>(index);
+                    return -1;
+                }
+                if (fromIndex < 0) fromIndex = 0;
+                for (size_t index = static_cast<size_t>(fromIndex); index < self.size(); ++index)
+                    if (matchesAt(index)) return static_cast<int32_t>(index);
+                return -1;
+            };
+            auto substringSearch = [&](std::u16string_view needle, int32_t fromIndex) -> int32_t {
+                if (lastIndexSearch) {
+                    const int32_t rightIndex =
+                        static_cast<int32_t>(self.size()) - static_cast<int32_t>(needle.size());
+                    if (fromIndex > rightIndex) fromIndex = rightIndex;
+                    if (fromIndex < 0) return -1;
+                    if (needle.empty()) return fromIndex;
+                    const size_t found = self.rfind(needle, static_cast<size_t>(fromIndex));
+                    return found == std::u16string::npos ? -1 : static_cast<int32_t>(found);
+                }
+                if (fromIndex < 0) fromIndex = 0;
+                if (static_cast<size_t>(fromIndex) > self.size())
+                    return needle.empty() ? static_cast<int32_t>(self.size()) : -1;
+                if (needle.empty()) return fromIndex;
+                const size_t found = self.find(needle, static_cast<size_t>(fromIndex));
+                return found == std::u16string::npos ? -1 : static_cast<int32_t>(found);
+            };
+            const bool withStart = reference.prototypeDescriptor == "(II)I" ||
+                                   reference.prototypeDescriptor == "(Ljava/lang/String;I)I";
+            if (reference.prototypeDescriptor == "(I)I" || reference.prototypeDescriptor == "(II)I") {
+                int32_t fromIndex = 0;
+                if (withStart) fromIndex = static_cast<int32_t>(request.argumentWords[2]);
+                else if (lastIndexSearch) fromIndex = static_cast<int32_t>(self.size()) - 1;
+                result = {DexValueKind::Int32,
+                          static_cast<uint32_t>(charSearch(request.argumentWords[1], fromIndex))};
+                return core::Status::ok();
+            }
+            if (reference.prototypeDescriptor == "(Ljava/lang/String;)I" ||
+                reference.prototypeDescriptor == "(Ljava/lang/String;I)I") {
+                std::u16string needle;
+                if (!stringArg(request.argumentWords[1], needle))
+                    return invalid("String search argument is not a String");
+                int32_t fromIndex = 0;
+                if (withStart) fromIndex = static_cast<int32_t>(request.argumentWords[2]);
+                else if (lastIndexSearch) fromIndex = static_cast<int32_t>(self.size());
+                result = {DexValueKind::Int32,
+                          static_cast<uint32_t>(substringSearch(needle, fromIndex))};
+                return core::Status::ok();
+            }
+        }
+        auto javaWhitespace = [](char16_t ch) noexcept {
+            return (ch >= 0x0009 && ch <= 0x000d) || (ch >= 0x001c && ch <= 0x0020) ||
+                   ch == 0x1680 || (ch >= 0x2000 && ch <= 0x2006) ||
+                   (ch >= 0x2008 && ch <= 0x200a) || ch == 0x2028 || ch == 0x2029 ||
+                   ch == 0x205f || ch == 0x3000;
+        };
+        if ((reference.name == "trim" || reference.name == "strip" ||
+             reference.name == "stripLeading" || reference.name == "stripTrailing") &&
+            reference.prototypeDescriptor == "()Ljava/lang/String;" &&
+            request.argumentWords.size() == 1) {
+            size_t begin = 0;
+            size_t end = self.size();
+            const bool trim = reference.name == "trim";
+            const bool leading = reference.name != "stripTrailing";
+            const bool trailing = reference.name != "stripLeading";
+            auto removable = [&](char16_t ch) { return trim ? ch <= 0x0020 : javaWhitespace(ch); };
+            if (leading) while (begin < end && removable(self[begin])) ++begin;
+            if (trailing) while (end > begin && removable(self[end - 1])) --end;
+            return makeSubstring(begin, end);
+        }
+        if (reference.name == "isBlank" && reference.prototypeDescriptor == "()Z" &&
+            request.argumentWords.size() == 1) {
+            const bool blank = std::all_of(self.begin(), self.end(), javaWhitespace);
+            result = {DexValueKind::Int32, blank ? 1u : 0u};
+            return core::Status::ok();
+        }
         if (reference.name == "replaceAll" &&
             reference.prototypeDescriptor == "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;" &&
             request.argumentWords.size() == 3) {
@@ -209,66 +317,64 @@ core::Status AndroidExecutionContext::dispatchJavaStringSemantics(
             result = {DexValueKind::ObjectReference, text};
             return core::Status::ok();
         }
-        if ((reference.name == "toLowerCase" || reference.name == "toUpperCase") &&
-            reference.prototypeDescriptor == "(Ljava/util/Locale;)Ljava/lang/String;" &&
-            request.argumentWords.size() == 2) {
-            const auto* locale = object(request.argumentWords[1]);
-            if (locale == nullptr || locale->classDescriptor != "Ljava/util/Locale;")
-                return invalid("String case conversion requires a Locale");
-            if ((!locale->stringValue.empty() && locale->stringValue != "en") ||
-                (!locale->textValue.empty() && locale->textValue != "US"))
-                return unsupported("String locale-sensitive case conversion is not implemented for this Locale");
-            std::u16string converted = self;
-            for (auto& ch : converted) {
-                if (ch > 0x7fu)
-                    return unsupported("String Unicode case mapping requires the future Unicode case-map provider");
-                if (reference.name == "toLowerCase" && ch >= u'A' && ch <= u'Z') ch += u'a' - u'A';
-                if (reference.name == "toUpperCase" && ch >= u'a' && ch <= u'z') ch -= u'a' - u'A';
+        // Case conversion: the no-argument overloads use the runtime default locale, and the
+        // Locale overloads are accepted for the configured locale. Both share one mapping.
+        const bool caseConversion = (reference.name == "toLowerCase" || reference.name == "toUpperCase") &&
+            (reference.prototypeDescriptor == "()Ljava/lang/String;" ||
+             reference.prototypeDescriptor == "(Ljava/util/Locale;)Ljava/lang/String;");
+        if (caseConversion) {
+            if (reference.prototypeDescriptor == "(Ljava/util/Locale;)Ljava/lang/String;") {
+                if (request.argumentWords.size() != 2)
+                    return invalid("String case conversion argument count is invalid");
+                const auto* locale = object(request.argumentWords[1]);
+                if (locale == nullptr || locale->classDescriptor != "Ljava/util/Locale;")
+                    return invalid("String case conversion requires a Locale");
+                if ((!locale->stringValue.empty() && locale->stringValue != "en") ||
+                    (!locale->textValue.empty() && locale->textValue != "US"))
+                    return unsupported(
+                        "String locale-sensitive case conversion is not implemented for this Locale");
             }
+            const bool lower = reference.name == "toLowerCase";
+            std::u16string converted = self;
+            for (auto& ch : converted)
+                ch = lower ? java_case::toLowerCase(ch) : java_case::toUpperCase(ch);
             AndroidObjectHandle text = 0;
             auto status = internString(encodeUtf8(converted), text);
             if (!status) return status;
             result = {DexValueKind::ObjectReference, text};
             return core::Status::ok();
         }
-        if (reference.name == "split" &&
-        reference.prototypeDescriptor == "(Ljava/lang/String;I)[Ljava/lang/String;" &&
-        request.argumentWords.size() == 3 && !builder) {
-        const auto* regex = object(request.argumentWords[1]);
-        if (regex == nullptr || regex->kind != AndroidObjectKind::String)
-            return invalid("String.split regex is not a String");
-        if (regex->stringValue.size() != 1 ||
-            std::string_view("\\.^$|?*+()[]{}").find(regex->stringValue[0]) != std::string_view::npos)
-            return unsupported("String.split currently requires a single literal delimiter");
-        const char delimiter = regex->stringValue[0];
-        const int32_t limit = static_cast<int32_t>(request.argumentWords[2]);
-        std::vector<std::string> parts;
-        size_t start = 0;
-        while (start <= receiver->stringValue.size() &&
-               (limit <= 0 || static_cast<int32_t>(parts.size()) < limit - 1)) {
-            const size_t pos = receiver->stringValue.find(delimiter, start);
-            if (pos == std::string::npos) break;
-            parts.push_back(receiver->stringValue.substr(start, pos - start));
-            start = pos + 1;
-        }
-        parts.push_back(receiver->stringValue.substr(start));
-        if (limit == 0) while (!parts.empty() && parts.back().empty()) parts.pop_back();
-        AndroidObjectHandle arrayHandle = 0;
-        auto status = allocateObject("[Ljava/lang/String;", arrayHandle);
-        if (!status) return status;
-        auto* array = mutableObject(arrayHandle);
-        array->kind = AndroidObjectKind::ObjectArray;
-        array->arrayDescriptor = "[Ljava/lang/String;";
-        array->arrayElements.reserve(parts.size());
-        for (auto& part : parts) {
-            AndroidObjectHandle text = 0;
-            status = internString(std::move(part), text);
+        const bool splitDefault = reference.name == "split" &&
+            reference.prototypeDescriptor == "(Ljava/lang/String;)[Ljava/lang/String;" &&
+            request.argumentWords.size() == 2;
+        const bool splitLimited = reference.name == "split" &&
+            reference.prototypeDescriptor == "(Ljava/lang/String;I)[Ljava/lang/String;" &&
+            request.argumentWords.size() == 3;
+        if (splitDefault || splitLimited) {
+            const auto* regex = object(request.argumentWords[1]);
+            if (regex == nullptr || regex->kind != AndroidObjectKind::String)
+                return invalid("String.split regex is not a String");
+            const int32_t limit = splitLimited ? static_cast<int32_t>(request.argumentWords[2]) : 0;
+            std::vector<std::string> parts;
+            auto status = java_regex::split(receiver->stringValue, regex->stringValue, 0, limit, parts);
             if (!status) return status;
-            array->arrayElements.push_back({DexValueKind::ObjectReference, text});
+            AndroidObjectHandle arrayHandle = 0;
+            status = allocateObject("[Ljava/lang/String;", arrayHandle);
+            if (!status) return status;
+            auto* array = mutableObject(arrayHandle);
+            if (array == nullptr) return invalid("String.split array allocation lost state");
+            array->kind = AndroidObjectKind::ObjectArray;
+            array->arrayDescriptor = "[Ljava/lang/String;";
+            array->arrayElements.reserve(parts.size());
+            for (auto& part : parts) {
+                AndroidObjectHandle text = 0;
+                status = internString(std::move(part), text);
+                if (!status) return status;
+                array->arrayElements.push_back({DexValueKind::ObjectReference, text});
+            }
+            result = {DexValueKind::ObjectReference, arrayHandle};
+            return core::Status::ok();
         }
-        result = {DexValueKind::ObjectReference, arrayHandle};
-        return core::Status::ok();
-    }
 
     if (reference.name == "toString" && reference.prototypeDescriptor == "()Ljava/lang/String;") {
             result = {DexValueKind::ObjectReference, request.argumentWords[0]}; return core::Status::ok();
@@ -328,10 +434,7 @@ core::Status AndroidExecutionContext::dispatchJavaStringSemantics(
             else {
                 const auto* value = object(handle);
                 if (value == nullptr) return invalid("StringBuilder.append(Object) received an invalid handle");
-                if (value->kind == AndroidObjectKind::String) receiver->stringValue += value->stringValue;
-                else if (value->kind == AndroidObjectKind::Boolean) receiver->stringValue += value->intValue ? "true" : "false";
-                else if (value->kind == AndroidObjectKind::Integer) receiver->stringValue += std::to_string(value->intValue);
-                else receiver->stringValue += binaryClassName(value->classDescriptor) + "@" + std::to_string(handle);
+                receiver->stringValue += javaObjectTextValue(*value, handle);
             }
             return returnSelf();
         }

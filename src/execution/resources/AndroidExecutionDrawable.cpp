@@ -36,6 +36,7 @@ core::Status AndroidExecutionContext::materializeDrawable(uint32_t resourceID,
 
     std::string descriptor;
     std::string resourcePath;
+    std::vector<uint8_t> payload;
     if (value.dataType >= kTypeColorFirst && value.dataType <= kTypeColorLast) {
         descriptor = "Landroid/graphics/drawable/ColorDrawable;";
     } else if (value.dataType == kTypeString) {
@@ -56,7 +57,6 @@ core::Status AndroidExecutionContext::materializeDrawable(uint32_t resourceID,
         } else if (resourcePath.ends_with(".png") || resourcePath.ends_with(".webp") ||
                    resourcePath.ends_with(".jpg") || resourcePath.ends_with(".jpeg") ||
                    resourcePath.ends_with(".gif")) {
-            std::vector<uint8_t> payload;
             status = readApkEntry(config_.apkPath, resourcePath, 128U * 1024U * 1024U, payload);
             if (!status) return status;
             descriptor = "Landroid/graphics/drawable/BitmapDrawable;";
@@ -74,6 +74,7 @@ core::Status AndroidExecutionContext::materializeDrawable(uint32_t resourceID,
     drawable->intValue = static_cast<int32_t>(resourceID);
     drawable->longValue = value.data;
     drawable->stringValue = std::move(resourcePath);
+    drawable->bytePayload = std::move(payload);
     return core::Status::ok();
 }
 

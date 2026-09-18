@@ -64,6 +64,37 @@ core::Status AndroidExecutionContext::ensureLayoutParamsForParent(
         : (linearParent ? "Landroid/widget/LinearLayout$LayoutParams;"
                         : "Landroid/view/ViewGroup$MarginLayoutParams;")));
 
+
+    auto ensureRecyclerLayoutState = [&](AndroidObjectHandle paramsHandle) -> core::Status {
+        if (!recyclerParent) return core::Status::ok();
+        auto* params = mutableObject(paramsHandle);
+        if (params == nullptr) return invalid("RecyclerView.LayoutParams state is invalid");
+        constexpr std::string_view kDecorInsets =
+            "Landroidx/recyclerview/widget/RecyclerView$LayoutParams;->mDecorInsets:Landroid/graphics/Rect;";
+        const auto existingInsets = params->instanceFields.find(std::string(kDecorInsets));
+        if (existingInsets == params->instanceFields.end() || existingInsets->second.bits == 0) {
+            AndroidObjectHandle rectHandle = 0;
+            auto rectStatus = allocateObject("Landroid/graphics/Rect;", rectHandle);
+            if (!rectStatus) return rectStatus;
+            auto* rect = mutableObject(rectHandle);
+            if (rect == nullptr) return invalid("RecyclerView decor inset Rect allocation lost state");
+            for (const std::string_view edge : {"left", "top", "right", "bottom"}) {
+                rect->instanceFields[std::string("Landroid/graphics/Rect;->") + std::string(edge) + ":I"] =
+                    {DexValueKind::Int32, 0u};
+            }
+            params = mutableObject(paramsHandle);
+            if (params == nullptr) return invalid("RecyclerView.LayoutParams vanished while creating decor insets");
+            params->instanceFields[std::string(kDecorInsets)] =
+                {DexValueKind::ObjectReference, rectHandle};
+        }
+        params = mutableObject(paramsHandle);
+        params->instanceFields["Landroidx/recyclerview/widget/RecyclerView$LayoutParams;->mInsetsDirty:Z"] =
+            {DexValueKind::Int32, 1u};
+        params->instanceFields["Landroidx/recyclerview/widget/RecyclerView$LayoutParams;->mPendingInvalidate:Z"] =
+            {DexValueKind::Int32, 0u};
+        return core::Status::ok();
+    };
+
     AndroidObjectHandle existingHandle = 0;
     if (const auto found = child->instanceFields.find("android.view.View:layoutParams");
         found != child->instanceFields.end() &&
@@ -91,7 +122,10 @@ core::Status AndroidExecutionContext::ensureLayoutParamsForParent(
         if (!status) return status;
         if (compatible) {
             paramsOut = existingHandle;
+            status = ensureRecyclerLayoutState(paramsOut);
+            if (!status) return status;
             child = mutableObject(childHandle);
+            if (child == nullptr) return invalid("LayoutParams child vanished while preserving compatible params");
             child->instanceFields["android.view.View:parent"] =
                 {DexValueKind::ObjectReference, parentHandle};
             return core::Status::ok();
@@ -126,6 +160,8 @@ core::Status AndroidExecutionContext::ensureLayoutParamsForParent(
         params->instanceFields["Landroid/widget/LinearLayout$LayoutParams;->weight:F"] =
             {DexValueKind::Int32, 0u};
     }
+    status = ensureRecyclerLayoutState(paramsOut);
+    if (!status) return status;
     child = mutableObject(childHandle);
     if (child == nullptr) return invalid("LayoutParams child became invalid during normalization");
     child->instanceFields["android.view.View:layoutParams"] =
@@ -150,6 +186,38 @@ core::Status AndroidExecutionContext::dispatchAndroidLayoutParamsSemantics(
     if (params == nullptr) return invalid("ViewGroup.LayoutParams receiver is invalid");
     handled = true;
 
+    bool recyclerParams = false;
+    status = isDescriptorAssignableFrom("Landroidx/recyclerview/widget/RecyclerView$LayoutParams;",
+                                        reference.classDescriptor, recyclerParams);
+    if (!status) return status;
+    auto initializeRecyclerState = [&]() -> core::Status {
+        if (!recyclerParams) return core::Status::ok();
+        params = mutableObject(request.argumentWords[0]);
+        if (params == nullptr) return invalid("RecyclerView.LayoutParams receiver is invalid");
+        constexpr std::string_view kDecorInsets =
+            "Landroidx/recyclerview/widget/RecyclerView$LayoutParams;->mDecorInsets:Landroid/graphics/Rect;";
+        if (!params->instanceFields.contains(std::string(kDecorInsets)) ||
+            params->instanceFields[std::string(kDecorInsets)].bits == 0) {
+            AndroidObjectHandle rectHandle = 0;
+            auto rectStatus = allocateObject("Landroid/graphics/Rect;", rectHandle);
+            if (!rectStatus) return rectStatus;
+            auto* rect = mutableObject(rectHandle);
+            if (rect == nullptr) return invalid("RecyclerView decor inset Rect allocation lost state");
+            for (const std::string_view edge : {"left", "top", "right", "bottom"})
+                rect->instanceFields[std::string("Landroid/graphics/Rect;->") + std::string(edge) + ":I"] =
+                    {DexValueKind::Int32, 0u};
+            params = mutableObject(request.argumentWords[0]);
+            if (params == nullptr) return invalid("RecyclerView.LayoutParams vanished while initializing");
+            params->instanceFields[std::string(kDecorInsets)] = {DexValueKind::ObjectReference, rectHandle};
+        }
+        params = mutableObject(request.argumentWords[0]);
+        params->instanceFields["Landroidx/recyclerview/widget/RecyclerView$LayoutParams;->mInsetsDirty:Z"] =
+            {DexValueKind::Int32, 1u};
+        params->instanceFields["Landroidx/recyclerview/widget/RecyclerView$LayoutParams;->mPendingInvalidate:Z"] =
+            {DexValueKind::Int32, 0u};
+        return core::Status::ok();
+    };
+
     if (reference.name == "<init>" && reference.prototypeDescriptor == "(II)V" &&
         request.argumentWords.size() == 3) {
         set(*params, kLayoutParams, "width", static_cast<int32_t>(request.argumentWords[1]));
@@ -159,6 +227,8 @@ core::Status AndroidExecutionContext::dispatchAndroidLayoutParamsSemantics(
                               "marginStart", "marginEnd"})
                 set(*params, kMarginLayoutParams, name, 0);
         }
+        status = initializeRecyclerState();
+        if (!status) return status;
         result.kind = DexValueKind::Void;
         return core::Status::ok();
     }
@@ -172,6 +242,8 @@ core::Status AndroidExecutionContext::dispatchAndroidLayoutParamsSemantics(
             copyMargins(*params, *source);
         else
             copyLayout(*params, *source);
+        status = initializeRecyclerState();
+        if (!status) return status;
         result.kind = DexValueKind::Void;
         return core::Status::ok();
     }
